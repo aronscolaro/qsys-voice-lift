@@ -1,20 +1,39 @@
 # Voice Lift by Zone
 
-Developed by Aron Scolaro · [GPLv3](LICENSE) · [aronscolaro.com](https://aronscolaro.com/)
+![Version 1.2.1](docs/badges/version.svg) ![Q-SYS Designer 10.5.1 F6](docs/badges/designer.svg) [![License GPLv3](docs/badges/license.svg)](LICENSE)
 
-A Q-SYS Designer plugin that combines a zoned voice lift matrix with a coverage editor for the Shure MXA925. Each instance supports **1–16 mono inputs** and **2–8 speaker zones**. Boundary microphones and MXA925 arrays can share the same matrix.
+Plan voice reinforcement for 1–16 microphone inputs and 2–8 speaker zones. Map boundary microphones and Shure MXA925 coverage to a mix-minus matrix that excludes each pickup zone.
 
-## Version 1.2.1
+[![Download Q-SYS ZIP](docs/badges/download.svg)](https://github.com/aronscolaro/qsys-voice-lift/raw/refs/heads/main/downloads/qsys-voice-lift.zip)　[SHA-256](downloads/SHA256SUMS.txt)　·　**Developed by Aron Scolaro**　·　[aronscolaro.com](https://aronscolaro.com)
 
-[Download Voice Lift by Zone 1.2.1](https://github.com/aronscolaro/qsys-voice-lift/raw/refs/heads/main/downloads/qsys-voice-lift.zip) · [SHA-256](downloads/SHA256SUMS.txt)
+![Room planner with table, four zones and room preset controls](docs/images/voice-lift-01-planner.png)
 
-Copy the single file from the **Plugins** directory. Replace any older version with the same plugin ID. The editable Q-SYS file uses native labels and distinct background layers. The package also contains the offline planner under **docs**.
+The room planner shows four speaker zones and eight preset slots. Recalling a room leaves voice lift muted for review.
 
-The automated tests check the send matrix, saved room layouts and simulated device responses. Commission the audio path and coverage with the actual microphones and speakers.
+Check the **Sources** and **Sends** tabs before enabling voice lift. In this example Mic 1 covers Z3, so only Z1, Z2 and Z4 have available sends. Verify coverage and gain with the actual microphones and speakers.
 
-## Downloads
+Extract the ZIP and install **Plugins/Voice Lift by Zone.qplug**. Keep one installed copy per plugin ID.
 
-- [Previous release (.qplugx)](https://github.com/aronscolaro/qsys-voice-lift/releases/latest/download/Voice-Lift-by-Zone.qplugx)
+## Panels and properties
+
+Captured in Q-SYS Designer 10.5.1 on Windows in local emulation (F6).
+
+<details>
+<summary>Input and zone counts</summary>
+
+![Voice Lift properties with eight inputs and four zones](docs/images/voice-lift-properties.png)
+
+</details>
+
+<details>
+<summary>Send matrix and pickup exclusion</summary>
+
+![Mic 1 has three sends at −24 dB and a blocked path to pickup zone Z3](docs/images/voice-lift-03-sends.png)
+
+</details>
+
+## Offline planner and source
+
 - [View the editable plugin source (.qplug)](Voice%20Lift%20by%20Zone.qplug)
 - [Download the offline room planner (.html)](docs/room-planner.html)
 
@@ -35,7 +54,7 @@ Open the offline room planner in a browser to try it with simulated data. Drag t
 
 If you are upgrading from version 1.0, replace `Voice Lift por Zonas.qplug` in your Plugins folder so there is one installed edition of Voice Lift by Zone.
 
-1. Open the `.qplugx` on the Windows computer running Q-SYS Designer. For the editable edition, copy `Voice Lift by Zone.qplug` to `Documents\QSC\Q-Sys Designer\Plugins` and reopen Designer. Under **Schematic Elements → Plugins → Audio**, drag **Voice Lift by Zone** into the schematic. [Install Q-SYS plugins](https://support.qsys.com/en_US/application-notes/how-to-%7C-installing-custom-plugins-to-q-sys-designer)
+1. On the Windows computer running Designer, copy `Voice Lift by Zone.qplug` to `Documents\QSC\Q-Sys Designer\Plugins` and reopen Designer. Under **Schematic Elements → Plugins → Audio**, drag **Voice Lift by Zone** into the schematic. [Install Q-SYS plugins](https://support.qsys.com/en_US/application-notes/how-to-%7C-installing-custom-plugins-to-q-sys-designer)
 2. Set **Inputs** and **Zones** in the block properties. Connect each microphone signal to a **Mic** pin. Connect each **Zone** pin to its speaker zone output chain. The plugin contains the audio matrix. [Q-SYS native mixer](https://help.qsys.com/Content/Schematic_Library/mixer.htm)
 3. Open the panel in emulation (**F6**) or on the Core. Name the outputs in **Zones**, for example *Front*, *Back*, and *Foyer*. In **Sources**, choose each input’s profile and select the zones where it picks up speech. An input without a pickup map is muted.
 
@@ -73,7 +92,7 @@ The plugin returns to master mute on startup, when you change the pickup map, pr
 
 ## Validation
 
-Run `lua tests/simulate.lua` from the repository with Lua 5.3 and `dkjson` or `rapidjson`. The simulation covers pins, pages, mix-minus, IP assignments, MXA transactions, fragmented HTTP requests, the room planner matrix, preset changes and recall, restoration with a different input count, and table area confirmation. Q-SYS Designer rendering and live audio through a Core with physical microphones require on-system validation. [Q-SYS emulation mode](https://help.qsys.com/Content/Q-Sys_Designer/003_Emulate_Mode.htm)
+Run `lua tests/simulate.lua` from the repository with Lua 5.3 and `dkjson` or `rapidjson`. The simulation covers pins, pages, mix-minus, IP assignments, MXA transactions, fragmented HTTP requests, the room planner matrix, preset changes and recall, restoration with a different input count, and table area confirmation. Room preset recall and the send matrix were checked in F6. Live audio and microphone coverage require on-site validation. [Q-SYS emulation mode](https://help.qsys.com/Content/Q-Sys_Designer/003_Emulate_Mode.htm)
 
 ## License
 
