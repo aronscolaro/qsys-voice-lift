@@ -27,6 +27,22 @@ local function connect(inputs,zones,restored)
     end
     return env,c,dsp,sockets,set,request,json
 end
+-- Native integer knobs arrive as floating-point values in Designer.
+do
+    local _,c,_,_,set=runtime(8,4,{RoomSlot={Value=1.0}})
+    contains(c.RoomMessage.String,"Open the room editor")
+    for n=1,8 do
+        set("RoomSlot","Value",n+0.0)
+        equal(c.RoomRecall.IsDisabled,true)
+        c.RoomPresetName.String="Position "..n
+        set("RoomSave")
+        contains(c.RoomMessage.String,"Saved Position "..n)
+        contains(c["RoomPresetData"..n].String,"Position "..n)
+        set("RoomRecall")
+        contains(c.RoomMessage.String,"Recalled Position "..n)
+        equal(c.Master.Boolean,false)
+    end
+end
 local e,c,dsp,sockets,set,req,json=connect(4,3)
 local code,page=req("GET","/");equal(code,200);contains(page,'data-core="true"')
 equal(req("GET","/state",nil,false),403)

@@ -1,14 +1,22 @@
 # Voice Lift by Zone
 
-Developed by [Aron Scolaro](https://aronscolaro.com/).
+Developed by Aron Scolaro · [GPLv3](LICENSE) · [aronscolaro.com](https://aronscolaro.com/)
 
 A Q-SYS Designer plugin that combines a zoned voice lift matrix with a coverage editor for the Shure MXA925. Each instance supports **1–16 mono inputs** and **2–8 speaker zones**. Boundary microphones and MXA925 arrays can share the same matrix.
 
+## Version 1.2.1
+
+[Download Voice Lift by Zone 1.2.1](https://github.com/aronscolaro/qsys-voice-lift/raw/refs/heads/main/downloads/qsys-voice-lift.zip) · [SHA-256](downloads/SHA256SUMS.txt)
+
+Copy the single file from the **Plugins** directory. Replace any older version with the same plugin ID. The editable Q-SYS file uses native labels and distinct background layers. The package also contains the offline planner under **docs**.
+
+The automated tests check the send matrix, saved room layouts and simulated device responses. Commission the audio path and coverage with the actual microphones and speakers.
+
 ## Downloads
 
-- [Download the encrypted plugin (.qplugx)](https://github.com/aronscolaro/qsys-voice-lift/releases/latest/download/Voice-Lift-by-Zone.qplugx)
+- [Previous release (.qplugx)](https://github.com/aronscolaro/qsys-voice-lift/releases/latest/download/Voice-Lift-by-Zone.qplugx)
 - [View the editable plugin source (.qplug)](Voice%20Lift%20by%20Zone.qplug)
-- [Download the offline room planner (.html)](https://github.com/aronscolaro/qsys-voice-lift/releases/latest/download/Voice-Lift-Room-Planner.html)
+- [Download the offline room planner (.html)](docs/room-planner.html)
 
 Open the offline room planner in a browser to try it with simulated data. Drag the table or switch between **Boardroom** and **Presentation** to see which speakers receive each microphone.
 

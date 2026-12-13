@@ -4,7 +4,7 @@ local function equal(actual, expected, message)
     assert(actual == expected, (message or "unexpected value") .. ": got " .. tostring(actual) .. ", expected " .. tostring(expected))
 end
 local function contains(s, part) assert(s:find(part, 1, true), s .. " (missing " .. part .. ")") end
-local credit = "Developed by Aron Scolaro - aronscolaro.com"
+local credit = "Developed by Aron Scolaro - aronscolaro.com  |  GPLv3"
 
 local function designer(inputs, zones)
     local env = setmetatable({}, { __index = _G })
@@ -37,11 +37,15 @@ local function designer(inputs, zones)
         p.page_index = { Value = page }
         local layout, graphics = env.GetControlLayout(p)
         local width, height = table.unpack(graphics[1].Size)
-        local credits = 0
+        local credits, layers = 0, {}
         for _, item in ipairs(graphics) do
+            if item.ZOrder and item.ZOrder ~= 0 then
+                assert(not layers[item.ZOrder], "duplicate graphic order")
+                layers[item.ZOrder] = true
+            end
             if item.Text == credit then
                 credits = credits + 1
-                equal(item.Type, "Text")
+                equal(item.Type, "Label")
                 local x, y = table.unpack(item.Position)
                 assert(y >= layout.Status.Position[2] + layout.Status.Size[2])
                 assert(x >= 0 and x + item.Size[1] <= width and y + item.Size[2] <= height)

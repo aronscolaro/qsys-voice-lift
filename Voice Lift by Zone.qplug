@@ -1,10 +1,12 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+-- Developed by Aron Scolaro
 PluginInfo = {
-    Name = "Audio~Voice Lift by Zone", Version = "1.2.0.0", BuildVersion = "1.2.0.0",
+    Name = "Audio~Voice Lift by Zone", Version = "1.2.1.0", BuildVersion = "1.2.1.0",
     Id = "181d1fa4-072d-41a5-9bb9-bee35d9f34ad", Author = "Aron Scolaro",
     Description = "Plan voice lift by positioning microphones, speakers and a movable table. Recall room layouts and configure MXA925 coverage over IP."
 }
 
-local CREDIT = "Developed by Aron Scolaro - aronscolaro.com"
+local CREDIT = "Developed by Aron Scolaro - aronscolaro.com  |  GPLv3"
 local AUTO = "MXA925 / Automix"
 local OFF, ALL = "Unused", "All zones"
 local profiles = { OFF, "Boundary", AUTO }
@@ -224,10 +226,10 @@ function GetControlLayout(props)
     local ink, dim, teal = { 244, 248, 247 }, { 185, 200, 201 }, { 27, 118, 104 }
     local function box(x, y, width, height, fill)
         graphics[#graphics + 1] = { Type = "GroupBox", Text = "", Position = { x, y },
-            Size = { width, height }, Fill = fill, StrokeWidth = 0, ZOrder = -10 }
+            Size = { width, height }, Fill = fill, StrokeWidth = 0, ZOrder = -100 + #graphics }
     end
     local function label(s, x, y, width, height, size, bold)
-        graphics[#graphics + 1] = { Type = "Text", Text = s, Position = { x, y }, Size = { width, height },
+        graphics[#graphics + 1] = { Type = "Label", Text = s, Position = { x, y }, Size = { width, height },
             FontSize = size, IsBold = bold, Color = bold and ink or dim, HTextAlign = "Left" }
     end
     local function widget(id, style, x, y, width, height, text)
@@ -1358,7 +1360,7 @@ local ROOM_HTML = [====[
     </main>
     <footer>
       <span id="status" role="status" aria-live="polite">Loading room…</span
-      ><span>Developed by Aron Scolaro - aronscolaro.com</span>
+      ><span>Developed by Aron Scolaro - aronscolaro.com  |  GPLv3</span>
     </footer>
     <dialog id="dialog">
       <form id="presetForm">
@@ -2504,9 +2506,10 @@ local function roomPlanner(c, inputs, zones, disarm, refresh, network, html)
         end
         return p,h
     end
+    -- Controls.RoomSlot.Value may be 1.0. Always use the integer ID, not the float spelling.
     local function slot(n)
         assert(integer(n,1,8),"Select a preset slot from 1 to 8.")
-        local raw=c["RoomPresetData"..n].String
+        local raw=c[string.format("RoomPresetData%d", n)].String
         if raw=="" then return nil end
         local v=json.decode(raw)
         assert(type(v)=="table" and roomText(v.name,64),"This preset could not be read.")
@@ -2568,7 +2571,7 @@ local function roomPlanner(c, inputs, zones, disarm, refresh, network, html)
         for i,s in ipairs(h.sources) do
             if writeHardware then
                 c["Profile"..i].String,c["SourceName"..i].String=s.profile,s.name
-                c["Device"..i].String,c["IP"..i].String="MXA "..s.device,h.ips[i]
+                c["Device"..i].String,c["IP"..i].String=string.format("MXA %d",s.device),h.ips[i]
             end
             for z=1,zones do
                 c[cell("Covered",i,z)].Boolean=cov[i][z]
@@ -2579,7 +2582,7 @@ local function roomPlanner(c, inputs, zones, disarm, refresh, network, html)
             c["ZoneName"..z].String,c["Remote"..z].Boolean=o.name,o.automix
         end end
         c.RoomLayoutData.String=data
-        if preset then c["RoomPresetData"..slotNumberToSave].String=preset end
+        if preset then c[string.format("RoomPresetData%d", slotNumberToSave)].String=preset end
         refresh()
         draw(p,h)
         showSlot()
