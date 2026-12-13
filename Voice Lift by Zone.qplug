@@ -1,0 +1,2923 @@
+PluginInfo = {
+    Name = "Audio~Voice Lift by Zone", Version = "1.2.0.0", BuildVersion = "1.2.0.0",
+    Id = "181d1fa4-072d-41a5-9bb9-bee35d9f34ad", Author = "Aron Scolaro",
+    Description = "Plan voice lift by positioning microphones, speakers and a movable table. Recall room layouts and configure MXA925 coverage over IP."
+}
+
+local CREDIT = "Developed by Aron Scolaro - aronscolaro.com"
+local AUTO = "MXA925 / Automix"
+local OFF, ALL = "Unused", "All zones"
+local profiles = { OFF, "Boundary", AUTO }
+for lobe = 1, 8 do profiles[#profiles + 1] = "MXA925 / L" .. lobe end
+local validProfile = {}
+for _, name in ipairs(profiles) do validProfile[name] = name ~= OFF end
+local coordinateFields = { "Xmin", "Ymax", "Xmax", "Ymin" }
+
+local function ipAddress(value)
+    local a, b, c, d = value:match("^%s*(%d%d?%d?)%.(%d%d?%d?)%.(%d%d?%d?)%.(%d%d?%d?)%s*$")
+    if not a then return nil end
+    a, b, c, d = tonumber(a), tonumber(b), tonumber(c), tonumber(d)
+    if a == 0 or a > 223 or b > 255 or c > 255 or d > 255 then return nil end
+    return string.format("%d.%d.%d.%d", a, b, c, d)
+end
+
+local function slotNumber(value)
+    return tonumber(value:match("^MXA (%d+)$"))
+end
+
+local function collectDevices(c, inputs)
+    local slots, byAddress = {}, {}
+    for i = 1, inputs do
+        local selector = c["Profile" .. i]
+        if selector.String == "Sem uso" then selector.String = OFF end
+        local profile = selector.String
+        local isMXA = validProfile[profile] and profile ~= "Boundary"
+        c["Device" .. i].IsInvisible = not isMXA
+        local slot = slotNumber(c["Device" .. i].String)
+        if isMXA and slot and slot >= 1 and slot <= inputs then
+            local mode = profile == AUTO and "ON" or "OFF"
+            local device = slots[slot] or { mode = mode, signals = {} }
+            if device.mode ~= mode then device.issue = "Mode conflict" end
+            device.signals[profile] = (device.signals[profile] or 0) + 1
+            if device.signals[profile] > 1 then device.repeated = true end
+            slots[slot] = device
+        end
+    end
+    for n = 1, inputs do
+        local dev = slots[n]
+        if dev then
+            local value = c["IP" .. n].String
+            dev.ip = ipAddress(value)
+            if not dev.ip then
+                dev.issue = value:match("^%s*$") and "IP required" or "Invalid IP"
+            elseif byAddress[dev.ip] then
+                slots[byAddress[dev.ip]].issue, dev.issue = "Duplicate IP", "Duplicate IP"
+            else
+                byAddress[dev.ip] = n
+            end
+        end
+    end
+    return slots
+end
+
+local function cell(prefix, input, zone)
+    return prefix .. input .. "_" .. zone
+end
+
+local previousCountKeys = { Inputs = "Entradas", Zones = "Zonas" }
+
+local function counts(props)
+    local function count(name)
+        local previous = props[previousCountKeys[name]]
+        if previous and previous.Value > 0 then return previous.Value end
+        return props[name].Value
+    end
+    return count("Inputs"), count("Zones")
+end
+
+function GetPrettyName() return "Voice Lift by Zone" end
+function GetColor() return { 33, 115, 104 } end
+function GetProperties()
+    return {
+        { Name = "Inputs", Type = "integer", Min = 1, Max = 16, Value = 8 },
+        { Name = "Zones", Type = "integer", Min = 2, Max = 8, Value = 4 },
+        -- A nonzero value here is a saved dimension from version 1.0.
+        { Name = previousCountKeys.Inputs, Type = "integer", Min = 0, Max = 16, Value = 0 },
+        { Name = previousCountKeys.Zones, Type = "integer", Min = 0, Max = 8, Value = 0 }
+    }
+end
+
+function RectifyProperties(props)
+    for name, previousName in pairs(previousCountKeys) do
+        local previous = props[previousName]
+        if previous then
+            previous.IsHidden = true
+            if props[name] and previous.Value > 0 then
+                props[name].Value = previous.Value
+                previous.Value = 0
+            end
+        end
+    end
+    return props
+end
+
+function GetPages(props)
+    local inputs = counts(props)
+    local pages = { { name = "Room planner" } }
+    for _, title in ipairs({ "Sources", "Sends" }) do
+        for first = 1, inputs, 8 do
+            local suffix = inputs > 8 and (" " .. first .. "–" .. math.min(first + 7, inputs)) or ""
+            pages[#pages + 1] = { name = title .. suffix }
+        end
+    end
+    pages[#pages + 1] = { name = "Zones" }
+    pages[#pages + 1] = { name = "MXA925" }
+    return pages
+end
+
+function GetComponents(props)
+    local inputs, zones = counts(props)
+    return { { Name = "LiftMatrix", Type = "mixer", Properties = {
+        n_inputs = inputs, n_outputs = zones + 1, input_bank_strategy = 0,
+        output_bank_strategy = 0, crosspoint_mute = true, label_controls = false
+    } } }
+end
+
+function GetPins(props)
+    local inputs, zones = counts(props)
+    local pins = {}
+    for i = 1, inputs do pins[#pins + 1] = { Name = "Mic " .. i, Direction = "input" } end
+    for z = 1, zones do pins[#pins + 1] = { Name = "Zone " .. z, Direction = "output" } end
+    return pins
+end
+
+function GetWiring(props)
+    local inputs, zones = counts(props)
+    local wires = {}
+    for i = 1, inputs do wires[#wires + 1] = { "Mic " .. i, "LiftMatrix Input " .. i } end
+    for z = 1, zones do wires[#wires + 1] = { "LiftMatrix Output " .. z, "Zone " .. z } end
+    -- The SDK GetWiring example terminates an unused embedded mixer output this way.
+    wires[#wires + 1] = { "LiftMatrix Output " .. (zones + 1) }
+    return wires
+end
+
+function GetControls(props)
+    local inputs, zones = counts(props)
+    local list = {}
+    local function add(name, kind, fields)
+        fields.Name, fields.ControlType = name, kind
+        list[#list + 1] = fields
+    end
+    local function toggle(name, initial)
+        add(name, "Button", { ButtonType = "Toggle", DefaultValue = initial })
+    end
+    local function gain(name, minimum, initial)
+        add(name, "Knob", { ControlUnit = "dB", Min = minimum, Max = 0, DefaultValue = initial })
+    end
+    add("Master", "Button", { ButtonType = "Toggle", DefaultValue = false, UserPin = true, PinStyle = "Both" })
+    add("Scope", "Text", { DefaultValue = ALL })
+    add("Status", "Indicator", { IndicatorType = "Text", UserPin = true, PinStyle = "Output" })
+    add("RoomMap", "Button", { ButtonType = "Trigger" })
+    add("RoomServer", "Button", { ButtonType = "Toggle", DefaultValue = false })
+    add("RoomPort", "Knob", { ControlUnit = "Integer", Min = 1024, Max = 65535, DefaultValue = 54825 })
+    add("RoomURL", "Text", { DefaultValue = "" })
+    add("RoomMessage", "Indicator", { IndicatorType = "Text" })
+    add("RoomSlot", "Knob", { ControlUnit = "Integer", Min = 1, Max = 8, DefaultValue = 1, UserPin = true, PinStyle = "Both" })
+    add("RoomPresetName", "Text", { DefaultValue = "" })
+    add("RoomSave", "Button", { ButtonType = "Trigger" })
+    add("RoomRecall", "Button", { ButtonType = "Trigger", UserPin = true, PinStyle = "Input" })
+    add("TableDraft", "Button", { ButtonType = "Trigger" })
+    add("RoomLayoutData", "Text", { DefaultValue = "" })
+    for n = 1, 8 do add("RoomPresetData" .. n, "Text", { DefaultValue = "" }) end
+    for i = 1, inputs do
+        add("SourceName" .. i, "Text", { DefaultValue = "Mic " .. i })
+        add("Profile" .. i, "Text", { DefaultValue = OFF })
+        add("Device" .. i, "Text", { DefaultValue = "MXA 1" })
+        add("IP" .. i, "Text", { DefaultValue = "" })
+        add("RowTitle" .. i, "Indicator", { IndicatorType = "Text" })
+        gain("InputTrim" .. i, -40, 0)
+        for z = 1, zones do
+            toggle(cell("Covered", i, z), false)
+            toggle(cell("Send", i, z), true)
+            gain(cell("Level", i, z), -60, -24)
+        end
+    end
+    for z = 1, zones do
+        add("ZoneName" .. z, "Text", { DefaultValue = "" })
+        add("Heading" .. z, "Indicator", { IndicatorType = "Text" })
+        add("RouteCount" .. z, "Indicator", { IndicatorType = "Text" })
+        toggle("Remote" .. z, false)
+        gain("OutputTrim" .. z, -40, 0)
+    end
+    add("ActiveMXA", "Text", { DefaultValue = "" })
+    add("Address", "Text", { DefaultValue = "" })
+    add("IPLabel", "Indicator", { IndicatorType = "Text" })
+    for _, id in ipairs({ "NetState", "AreaState", "VabState", "EditInfo" }) do
+        add(id, "Indicator", { IndicatorType = "Text" })
+    end
+    for _, id in ipairs({ "ReadMic", "SetMode", "ApplyArea", "ChangeMute", "ApplyVab", "Plan" }) do
+        add(id, "Button", { ButtonType = "Trigger" })
+    end
+    add("AreaIndex", "Knob", { ControlUnit = "Integer", Min = 1, Max = 8, DefaultValue = 1 })
+    add("Vab", "Knob", { ControlUnit = "Integer", Min = 0, Max = 20, DefaultValue = 10 })
+    for _, name in ipairs(coordinateFields) do
+        local initial = (name == "Xmin" or name == "Ymin") and -2 or 2
+        add(name, "Knob", { ControlUnit = "Float", Min = -16, Max = 16, DefaultValue = initial })
+    end
+    return list
+end
+
+function GetControlLayout(props)
+    local inputs, zones = counts(props)
+    local banks = math.ceil(inputs / 8)
+    local page = (props.page_index and props.page_index.Value or 1) - 1
+    local room = page == 0
+    local sources, outputs = page >= 1 and page <= banks, page == banks * 2 + 1
+    local network = page == banks * 2 + 2
+    local first = ((page - 1) % banks) * 8 + 1
+    local last = math.min(first + 7, inputs)
+    local rows = outputs and zones or last - first + 1
+    local rowH = sources and 41 or 52
+    local w, footer = 990, room and 530 or network and 525 or (146 + rows * rowH + (sources and 42 or 0))
+    local layout, graphics = {}, {}
+    local bg, panel, field = { 20, 29, 36 }, { 32, 44, 52 }, { 45, 61, 69 }
+    local ink, dim, teal = { 244, 248, 247 }, { 185, 200, 201 }, { 27, 118, 104 }
+    local function box(x, y, width, height, fill)
+        graphics[#graphics + 1] = { Type = "GroupBox", Text = "", Position = { x, y },
+            Size = { width, height }, Fill = fill, StrokeWidth = 0, ZOrder = -10 }
+    end
+    local function label(s, x, y, width, height, size, bold)
+        graphics[#graphics + 1] = { Type = "Text", Text = s, Position = { x, y }, Size = { width, height },
+            FontSize = size, IsBold = bold, Color = bold and ink or dim, HTextAlign = "Left" }
+    end
+    local function widget(id, style, x, y, width, height, text)
+        local item = { Style = style, Position = { x, y }, Size = { width, height }, FontSize = 12,
+            Color = field, TextColor = ink, StrokeWidth = 0, CornerRadius = 3, Padding = 3 }
+        if style == "Button" then
+            item.ButtonStyle, item.Legend = "Toggle", text
+            item.UnlinkOffColor, item.OffColor, item.Color = true, field, teal
+        end
+        layout[id] = item
+    end
+    local function trigger(id, caption, x, y, width)
+        widget(id, "Button", x, y, width, 30, caption)
+        layout[id].ButtonStyle = "Trigger"
+    end
+    local function addresses(y)
+        widget("ActiveMXA", "ComboBox", 20, y, 122, 30)
+        widget("IPLabel", "Text", 151, y, 229, 30)
+        widget("Address", "Text", 390, y, 177, 30)
+    end
+    local footerHeight = 68
+    box(0, 0, w, footer + footerHeight, bg)
+    box(0, 0, w, 58, panel)
+    local title = room and "Room planner" or network and "MXA925 coverage" or (outputs and "Speaker zones" or (sources and "Microphone sources" or "Send matrix"))
+    label(title, 20, 12, 385, 34, 24, true)
+    label("Output zone", 519, 18, 111, 24, 13)
+    widget("Scope", "ComboBox", 633, 13, 155, 32)
+    widget("Master", "Button", 801, 13, 169, 32, "Enable voice lift")
+    if room then
+        label("Start the room editor and open its address in a browser to drag microphones, speakers and the table.", 20, 65, 950, 28, 14)
+        widget("RoomServer", "Button", 20, 100, 170, 32, "Start room editor")
+        label("TCP port", 205, 100, 62, 32, 13)
+        widget("RoomPort", "Text", 271, 100, 72, 32)
+        widget("RoomURL", "Text", 354, 100, 616, 32)
+        widget("RoomMap", "Button", 20, 151, 590, 310, "Applied room layout")
+        layout.RoomMap.ButtonStyle, layout.RoomMap.IsReadOnly = "Trigger", true
+        label("Room presets", 630, 153, 340, 30, 20, true)
+        label("Slot 1–8", 630, 202, 88, 28, 13)
+        widget("RoomSlot", "Text", 730, 201, 72, 30)
+        label("Preset name", 630, 245, 100, 28, 13)
+        widget("RoomPresetName", "Text", 730, 244, 240, 30)
+        trigger("RoomRecall", "Recall preset", 630, 291, 152)
+        trigger("RoomSave", "Save applied layout", 792, 291, 178)
+        label("Recall prepares the routing with voice lift muted.", 630, 340, 340, 45, 13)
+        widget("RoomMessage", "Text", 20, 480, 950, 32)
+    elseif network then
+        addresses(73)
+        trigger("ReadMic", "Read microphone", 580, 73, 147)
+        trigger("SetMode", "Apply source mode", 741, 73, 229)
+        widget("NetState", "Text", 20, 113, 950, 32)
+        label("Coverage area", 20, 158, 300, 26, 18, true)
+        label("Area 1–8", 20, 193, 85, 28, 13)
+        widget("AreaIndex", "Text", 107, 192, 60, 30)
+        trigger("ChangeMute", "Mute area", 182, 192, 168)
+        widget("AreaState", "Text", 20, 231, 600, 32)
+        label("Enter bounds in meters relative to the center of the microphone.", 20, 272, 600, 21, 13)
+        for k, titleText in ipairs({ "X minimum", "Y maximum", "X maximum", "Y minimum" }) do
+            local x = 20 + (k - 1) * 150
+            label(titleText, x, 297, 140, 20, 12, true)
+            widget(coordinateFields[k], "Text", x, 320, 137, 30)
+        end
+        widget("EditInfo", "Text", 20, 358, 600, 32)
+        trigger("ApplyArea", "Apply rectangle", 20, 398, 203)
+        trigger("TableDraft", "Use table bounds", 237, 398, 175)
+        widget("Plan", "Button", 636, 157, 334, 270, "Coverage plan")
+        layout.Plan.ButtonStyle, layout.Plan.IsReadOnly = "Trigger", true
+        label("Automix combines the included areas. To hear a single area, select and mute each of the others.", 20, 430, 949, 19, 12)
+        label("Virtual Acoustic Boundary", 20, 451, 268, 23, 16, true)
+        label("Strength 0–20", 20, 478, 135, 29, 13)
+        widget("Vab", "Text", 159, 477, 76, 30)
+        trigger("ApplyVab", "Apply strength", 247, 477, 166)
+        widget("VabState", "Text", 426, 477, 544, 30)
+    elseif outputs then
+        label("Select which speaker zones can receive Automix. Each input is blocked in its own pickup zones.", 20, 65, 949, 37, 14)
+        label("Output", 20, 112, 62, 22, 13, true)
+        label("Zone name", 93, 112, 285, 22, 13, true)
+        label("Automix destination", 394, 112, 176, 22, 13, true)
+        label("Output trim", 588, 112, 125, 22, 13, true)
+        label("Ready sends", 748, 112, 207, 22, 13, true)
+        for z = 1, zones do
+            local y = 140 + (z - 1) * rowH
+            label("Z" .. z, 20, y, 62, 33, 15, true)
+            widget("ZoneName" .. z, "Text", 93, y, 280, 33)
+            widget("Remote" .. z, "Button", 394, y, 176, 33, "Receive Automix")
+            widget("OutputTrim" .. z, "Text", 588, y, 125, 33)
+            widget("RouteCount" .. z, "Text", 748, y, 207, 33)
+        end
+    else
+        local left = sources and 495 or 197
+        local step = math.floor((w - left - 15) / zones)
+        label(sources and "Select every zone where each input picks up speech. For Automix, include every zone covered by the active areas."
+            or "Each column feeds a speaker zone. Set the send level in dB or click Send to mute that route.", 20, 65, 950, 37, 14)
+        label(sources and "Pin" or "Input", 20, 111, 160, 22, 13, true)
+        if sources then
+            label("Source name", 65, 111, 123, 22, 13, true)
+            label("Signal", 194, 111, 140, 22, 13, true)
+            label("MXA", 343, 111, 75, 22, 13, true)
+            label("Trim", 425, 111, 64, 22, 13, true)
+        end
+        for z = 1, zones do widget("Heading" .. z, "Text", left + (z - 1) * step, 108, step - 5, 27) end
+        for i = first, last do
+            local y = 142 + (i - first) * rowH
+            if sources then
+                label(string.format("%02d", i), 20, y, 40, 30, 15, true)
+                widget("SourceName" .. i, "Text", 65, y, 123, 30)
+                widget("Profile" .. i, "ComboBox", 194, y, 143, 30)
+                widget("Device" .. i, "ComboBox", 343, y, 76, 30)
+                widget("InputTrim" .. i, "Text", 425, y, 64, 30)
+            else
+                widget("RowTitle" .. i, "Text", 20, y, 166, 43)
+            end
+            for z = 1, zones do
+                local x = left + (z - 1) * step
+                if sources then
+                    widget(cell("Covered", i, z), "Button", x, y, step - 5, 30, "Z" .. z)
+                else
+                    widget(cell("Send", i, z), "Button", x, y, step - 5, 22, "Send")
+                    widget(cell("Level", i, z), "Text", x, y + 23, step - 5, 21)
+                end
+            end
+        end
+        if sources then addresses(footer - 38) end
+    end
+    box(0, footer, w, footerHeight, panel)
+    widget("Status", "Text", 20, footer + 8, w - 40, 33)
+    label(CREDIT, 20, footer + 44, w - 40, 18, 12)
+    return layout, graphics
+end
+
+-- Coordinates in the editor are metres relative to the microphone. Shure uses
+-- integer cm with an offset of 1524, in Xmin, Ymax, Xmax, Ymin order.
+local function draftRect(c)
+    local r = {}
+    for i, id in ipairs(coordinateFields) do
+        local v = c[id].Value
+        if type(v) ~= "number" or v ~= v or math.abs(v) > 15.24 then
+            return nil, "Each bound must be between −15.24 and +15.24 m."
+        end
+        r[i] = math.floor(v * 100 + 0.5)
+    end
+    local width, height = r[3] - r[1], r[2] - r[4]
+    if math.min(width, height) < 183 or math.max(width, height) > 1524 then
+        return nil, "Width and depth must each be between 1.83 and 15.24 m."
+    end
+    local cx, cy = (r[1] + r[3]) / 2, (r[2] + r[4]) / 2
+    if cx * cx + cy * cy > 762 * 762 then return nil, "The center must be within 7.62 m of the MXA." end
+    return r, string.format("Draft   %.2f × %.2f m", width / 100, height / 100)
+end
+
+local function decodeRect(value)
+    local x1, y2, x2, y1 = value:match("^(%d+) (%d+) (%d+) (%d+)$")
+    if not x1 then return nil end
+    local r = { tonumber(x1) - 1524, tonumber(y2) - 1524, tonumber(x2) - 1524, tonumber(y1) - 1524 }
+    for _, v in ipairs(r) do if math.abs(v) > 1524 then return nil end end
+    if r[1] >= r[3] or r[4] >= r[2] then return nil end
+    return r
+end
+
+local function encodeRect(r)
+    return string.format("%04d %04d %04d %04d", r[1] + 1524, r[2] + 1524, r[3] + 1524, r[4] + 1524)
+end
+
+local function drawRect(c, reported, draft)
+    if not (Crypto and Crypto.Base64Encode) then return end
+    local extent = 400
+    for _, r in pairs({ reported = reported, draft = draft }) do
+        for _, v in ipairs(r) do extent = math.max(extent, math.abs(v)) end
+    end
+    local scale = 96 / extent
+    local function outline(r, stroke, fill, dash)
+        if not r then return "" end
+        return string.format('<rect x="%.2f" y="%.2f" width="%.2f" height="%.2f" fill="%s" stroke="%s" stroke-width="2" %s/>',
+            166 + r[1] * scale, 120 - r[2] * scale, (r[3] - r[1]) * scale, (r[2] - r[4]) * scale, fill, stroke, dash)
+    end
+    local svg = '<svg xmlns="http://www.w3.org/2000/svg" width="334" height="270" viewBox="0 0 334 270">' ..
+        '<rect width="334" height="270" rx="6" fill="#202c34"/><path d="M18 120H316 M166 15V224" stroke="#788b91"/>' ..
+        outline(reported, "#65d5b8", "#23483f", "") .. outline(draft, "#ffc76c", "none", 'stroke-dasharray="5 3"') ..
+        '<path d="M159 120h14 M166 113v14" stroke="white" stroke-width="2"/><g fill="#dee9ea" font-family="sans-serif" font-size="12">' ..
+        '<text x="295" y="114">+X</text><text x="171" y="23">+Y</text><text x="174" y="137">MXA</text>' ..
+        '<text x="22" y="250" fill="#65d5b8">MXA readback</text><text x="180" y="250" fill="#ffc76c">Draft</text></g></svg>'
+    c.Plan.Legend = '{"DrawChrome":false,"IconData":"' .. Crypto.Base64Encode(svg) .. '"}'
+end
+
+local function coverageEditor(c, inputs, disarm, updateRoutes)
+    local editor, devices, observations = {}, {}, {}
+    local tableTargets, tableReadbacks = {}, {}
+    local slot, targetIP, targetMode, targetIssue, modelOK, mode, muteState, vab, rect, rectType
+    local pending, connecting, writing, buffer = nil, false, false, ""
+    local function device() return devices[slot] end
+    local function index() return math.floor(c.AreaIndex.Value) end
+    local function controls()
+        local dev = device()
+        local busy = connecting or pending ~= nil or writing
+        local usable = dev and dev.ip and not dev.issue
+        local auto = dev and dev.mode == "ON" and modelOK and mode == "ON" and not busy
+        local r, info = draftRect(c)
+        c.ReadMic.IsDisabled = not usable or busy
+        c.SetMode.IsDisabled = not (usable and modelOK and mode and mode ~= dev.mode) or busy
+        if dev and mode == dev.mode then
+            c.SetMode.Legend = mode == "ON" and "Automatic coverage on" or "Lobe mode on"
+        else
+            c.SetMode.Legend = dev and dev.mode == "OFF" and "Enable lobe mode" or "Enable automatic coverage"
+        end
+        c.AreaIndex.IsDisabled = busy or not dev
+        c.ChangeMute.IsDisabled = not (auto and muteState ~= nil)
+        c.ChangeMute.Legend = muteState == true and "Include in Automix" or "Mute area"
+        c.ApplyArea.IsDisabled = not (auto and rectType == "dynamic" and r)
+        c.TableDraft.IsDisabled = not (auto and rectType == "dynamic")
+        c.Vab.IsDisabled = not (auto and vab ~= nil)
+        c.ApplyVab.IsDisabled = c.Vab.IsDisabled
+        for _, id in ipairs(coordinateFields) do c[id].IsDisabled = not (auto and rectType == "dynamic") end
+        local audio = muteState == nil and "Automix status unknown" or (muteState and "muted" or "included in Automix")
+        if rect then
+            c.AreaState.String = string.format("Area %d   ·   %s   ·   %.2f × %.2f m on MXA   ·   %s",
+                index(), rectType, (rect[3] - rect[1]) / 100, (rect[2] - rect[4]) / 100, audio)
+        else
+            c.AreaState.String = string.format("Area %d   ·   bounds not yet read   ·   %s", index(), audio)
+        end
+        c.VabState.String = vab and ("Strength on MXA  ·  " .. vab) or "Strength not yet read"
+        c.EditInfo.String = rectType == "dynamic" and info or "Select and read a dynamic area to edit its bounds."
+        drawRect(c, rect, rectType == "dynamic" and r or nil)
+    end
+    local function stopTimer() if MXACoverageTimer then MXACoverageTimer:Stop() end end
+    local function close(message)
+        stopTimer()
+        local socket = MXACoverageSocket
+        MXACoverageSocket = nil
+        pending, connecting, writing, buffer = nil, false, false, ""
+        modelOK, mode, muteState, vab, rect, rectType = false, nil, nil, nil, nil, nil
+        if socket then pcall(function() socket:Disconnect() end) end
+        c.NetState.String = message
+        controls()
+    end
+    local function noteMode(value)
+        if value ~= "ON" and value ~= "OFF" then close("Invalid mode response. Read the microphone again.") return false end
+        local observed = observations[slot]
+        if observed and observed.mode and observed.mode ~= value then tableReadbacks[slot]=nil; disarm() end
+        mode = value
+        observations[slot] = { ip = targetIP, mode = value, uncertain = observed and observed.uncertain }
+        updateRoutes()
+        return true
+    end
+    local function fault(message)
+        if writing and slot then observations[slot] = { ip = targetIP, uncertain = true } end
+        close(message)
+        updateRoutes()
+    end
+    local function armTimer()
+        if not MXACoverageTimer then MXACoverageTimer = Timer.New() end
+        MXACoverageTimer.EventHandler = function() fault("The request timed out. Click Read microphone to refresh the status.") end
+        MXACoverageTimer:Stop()
+        MXACoverageTimer:Start(5)
+    end
+    local function request(verb, key, n, value, done, rejected)
+        local socket = MXACoverageSocket
+        if not socket or not socket.IsConnected then fault("Disconnected. Click Read microphone to reconnect.") return false end
+        if pending then return false end
+        local cmd = "< " .. verb .. " " .. (n and string.format("%02d ", n) or "") .. key .. (value and " " .. value or "") .. " >"
+        pending = { key = key, index = n, done = done, rejected = rejected }
+        armTimer()
+        controls()
+        local ok = pcall(function() socket:Write(cmd) end)
+        if not ok then fault("Send failed. Check the control IP address and read the microphone again.") end
+        return ok
+    end
+    local function read(key, n, done, rejected) return request("GET", key, n, nil, done, rejected) end
+    local function finished(message)
+        writing = false
+        c.NetState.String = message
+        controls()
+        updateRoutes()
+    end
+    local function storeRect(raw, kind)
+        local r = decodeRect(raw)
+        if not r then fault("The MXA returned invalid coordinates. Read the area again.") return false end
+        rect, rectType = r, kind
+        if not tableTargets[slot] or tableTargets[slot].area==index() then
+            tableReadbacks[slot] = { ip = targetIP, area = index(), value = encodeRect(r), active = kind=="dynamic" and muteState==false }
+        end
+        for k, id in ipairs(coordinateFields) do c[id].Value = r[k] / 100 end
+        return true
+    end
+    local function loadArea()
+        local n = index()
+        local function done(raw, kind)
+            if storeRect(raw, kind) then
+                observations[slot].uncertain = false
+                finished("MXA " .. slot .. "   ·   automatic coverage   ·   area " .. n .. " read from " .. targetIP)
+            end
+        end
+        local function geometry()
+            read("CA_DYNAMIC", n, function(raw) done(raw, "dynamic") end, function()
+                read("CA_DEDICATED", n, function(raw) done(raw, "dedicated") end, function()
+                    finished("The MXA could not read this area. Select an area that exists in Shure Designer.")
+                end)
+            end)
+        end
+        if tableTargets[slot] and tableTargets[slot].area==n then tableReadbacks[slot]=nil end
+        read("CA_MUTE", n, function(raw)
+            if raw == "ON" then muteState = true elseif raw == "OFF" then muteState = false end
+            geometry()
+        end, geometry)
+    end
+    local function loadMode()
+        read("AUTO_COVERAGE", nil, function(raw)
+            if not noteMode(raw) then return end
+            if raw == "OFF" then
+                observations[slot].uncertain = false
+                finished("MXA " .. slot .. "   ·   lobe mode   ·   " .. targetIP)
+                return
+            end
+            read("VAB", nil, function(value)
+                local v = tonumber(value)
+                if v and v % 1 == 0 and v >= 0 and v <= 20 then vab, c.Vab.Value = v, v end
+                loadArea()
+            end, loadArea)
+        end)
+    end
+    local function receive(body)
+        body = body:upper():gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")
+        if body == "REP ERR" then
+            local req = pending
+            if not req then return end
+            pending = nil
+            stopTimer()
+            if req.rejected then
+                req.rejected()
+            elseif req.key == "CA_DYNAMIC" and writing then
+                fault("The MXA rejected the rectangle. Check for overlap with another area and read the microphone again.")
+            else
+                fault("The MXA rejected " .. req.key .. ". Click Read microphone to refresh.")
+            end
+            return
+        end
+        local n, key, value = body:match("^REP (%d+) ([A-Z_]+) (.+)$")
+        if n then n = tonumber(n) else key, value = body:match("^REP ([A-Z_]+) (.+)$") end
+        if not key then return end
+        local verified = tableReadbacks[slot]
+        if modelOK and verified and verified.area==n and verified.active then
+            local changedBounds = key=="CA_DYNAMIC" and value~=verified.value
+            if changedBounds or key=="CA_DEDICATED" or (key=="CA_MUTE" and value=="ON") then
+                verified.active=false
+                disarm()
+            end
+        end
+        local req = pending
+        if req and req.key == key and req.index == n then
+            pending = nil
+            stopTimer()
+            req.done(value)
+        elseif modelOK and key == "AUTO_COVERAGE" and value ~= mode then
+            if value == "ON" or value == "OFF" then
+                tableReadbacks[slot]=nil
+                observations[slot] = { ip = targetIP, mode = value }
+                disarm()
+                close("The microphone mode changed. Read the microphone again.")
+            end
+        elseif modelOK and mode == "ON" and not pending and not writing then
+            if n == index() and (key == "CA_DYNAMIC" or key == "CA_DEDICATED") then
+                local reported = decodeRect(value)
+                if reported and (not rect or encodeRect(reported) ~= encodeRect(rect)) then
+                    disarm()
+                    rect, rectType = reported, key == "CA_DYNAMIC" and "dynamic" or "dedicated"
+                    if not tableTargets[slot] or tableTargets[slot].area==n then tableReadbacks[slot] = nil end
+                    c.NetState.String = "The area changed on the microphone. Check its pickup zones."
+                end
+            elseif n == index() and key == "CA_MUTE" and (value == "ON" or value == "OFF") then
+                if muteState ~= (value == "ON") then disarm() end
+                muteState = value == "ON"
+                if tableReadbacks[slot] and tableReadbacks[slot].area==n then tableReadbacks[slot].active = not muteState and rectType=="dynamic" end
+            elseif key == "VAB" and tonumber(value) then vab = tonumber(value)
+            else return end
+            controls()
+        end
+    end
+    local function connect()
+        local dev = device()
+        if not dev or dev.issue or not dev.ip then return end
+        close("Reading " .. dev.ip .. "…")
+        targetIP, targetMode = dev.ip, dev.mode
+        local socket = TcpSocket.New()
+        MXACoverageSocket, connecting = socket, true
+        socket.ReconnectTimeout, socket.ReadTimeout, socket.WriteTimeout = 0, 0, 5
+        socket.EventHandler = function(s, event)
+            if s ~= MXACoverageSocket then return end
+            if event == TcpSocket.Events.Connected then
+                connecting = false
+                read("MODEL", nil, function(raw)
+                    if not raw:match("%f[%w]MXA925") then
+                        observations[slot] = { ip = targetIP, wrongModel = true }
+                        disarm()
+                        close("A different model responded. Check the control IP address.")
+                        return
+                    end
+                    modelOK = true
+                    loadMode()
+                end)
+            elseif event == TcpSocket.Events.Data then
+                while s == MXACoverageSocket and s.BufferLength > 0 do
+                    local chunk = s:Read(math.min(4096, s.BufferLength))
+                    if not chunk or chunk == "" then break end
+                    buffer = buffer .. chunk
+                    while s == MXACoverageSocket do
+                        local a, b, body = buffer:find("<([^<>]*)>")
+                        if not a then break end
+                        buffer = buffer:sub(b + 1)
+                        receive(body)
+                    end
+                    if #buffer > 4096 then fault("Incomplete network response. Read the microphone again.") end
+                end
+            elseif event == TcpSocket.Events.Closed or event == TcpSocket.Events.Error or event == TcpSocket.Events.Timeout then
+                fault("Connection closed. Check the control IP address, network and TCP port 2202.")
+            end
+        end
+        armTimer()
+        controls()
+        local ok = pcall(function() socket:Connect(targetIP, 2202) end)
+        if not ok then fault("Could not connect to the control IP address.") end
+    end
+    local function equivalent(key, a, b)
+        if key == "VAB" then return tonumber(a) == tonumber(b) end
+        if key == "CA_DYNAMIC" then
+            local ra, rb = decodeRect(a), decodeRect(b)
+            return ra and rb and encodeRect(ra) == encodeRect(rb)
+        end
+        return a == b
+    end
+    local function writeVerified(key, n, wanted, confirmed)
+        if not modelOK or not device() or device().issue or pending or writing or connecting then return end
+        writing = true
+        disarm()
+        c.NetState.String = "Waiting for the MXA to confirm " .. key .. "…"
+        request("SET", key, n, wanted, function()
+            read(key, n, function(actual)
+                if not equivalent(key, actual, wanted) then
+                    fault("The value read back differs from the requested value. Click Read microphone before trying again.")
+                    return
+                end
+                confirmed(actual)
+            end)
+        end)
+    end
+    c.ReadMic.EventHandler = function() if not c.ReadMic.IsDisabled then connect() end end
+    c.SetMode.EventHandler = function()
+        if not c.SetMode.IsDisabled then
+            writeVerified("AUTO_COVERAGE", nil, device().mode, function()
+                rect, rectType, muteState, vab = nil, nil, nil, nil
+                loadMode()
+            end)
+        end
+    end
+    c.ApplyArea.EventHandler = function()
+        local r = draftRect(c)
+        if c.ApplyArea.IsDisabled or not r then return end
+        writeVerified("CA_DYNAMIC", index(), encodeRect(r), function(actual)
+            if storeRect(actual, "dynamic") then finished("Rectangle confirmed by the MXA. Check the pickup zones before enabling voice lift.") end
+        end)
+    end
+    c.ChangeMute.EventHandler = function()
+        if not c.ChangeMute.IsDisabled then
+            writeVerified("CA_MUTE", index(), muteState and "OFF" or "ON", function(actual)
+                muteState = actual == "ON"
+                if tableReadbacks[slot] and tableReadbacks[slot].area==index() then tableReadbacks[slot].active = not muteState and rectType=="dynamic" end
+                finished("The MXA confirmed the Automix setting for this area.")
+            end)
+        end
+    end
+    c.ApplyVab.EventHandler = function()
+        if not c.ApplyVab.IsDisabled then
+            writeVerified("VAB", nil, tostring(math.floor(c.Vab.Value)), function(actual)
+                vab = tonumber(actual)
+                finished("The MXA confirmed the Virtual Acoustic Boundary strength.")
+            end)
+        end
+    end
+    c.AreaIndex.EventHandler = function()
+        if writing then fault("The selected area changed during the update. Read the microphone again.")
+        elseif MXACoverageSocket then connect()
+        else controls() end
+    end
+    for _, id in ipairs(coordinateFields) do c[id].EventHandler = controls end
+    function editor.setDevices(list, preferred)
+        devices = list
+        local choices, first = {}, nil
+        for n = 1, inputs do
+            if devices[n] then choices[#choices + 1], first = "MXA " .. n, first or n end
+        end
+        local chosen = preferred or slotNumber(c.ActiveMXA.String)
+        if not devices[chosen] then chosen = first end
+        local dev = devices[chosen]
+        local changed = slot ~= chosen or targetIP ~= (dev and dev.ip) or targetMode ~= (dev and dev.mode)
+            or targetIssue ~= (dev and dev.issue)
+        c.ActiveMXA.Choices, c.ActiveMXA.String = choices, chosen and ("MXA " .. chosen) or ""
+        c.ActiveMXA.IsInvisible, c.IPLabel.IsInvisible, c.Address.IsInvisible = not chosen, not chosen, not chosen
+        c.Address.String = chosen and c["IP" .. chosen].String or ""
+        if changed or not dev or dev.issue then
+            if writing and slot then observations[slot] = { ip = targetIP, uncertain = true } end
+            slot, targetIP, targetMode = chosen, dev and dev.ip, dev and dev.mode
+            targetIssue = dev and dev.issue
+            close(not dev and "Select an MXA925 profile on the Sources tab to use the coverage editor."
+                or (dev.issue and ("MXA " .. chosen .. " · " .. dev.issue .. ". Check the device settings on the Sources tab.")
+                or "Click Read microphone to get the current settings."))
+        end
+        c.IPLabel.String = chosen and ("Control IP for MXA " .. chosen .. (dev.issue == "IP required" and "  •  required" or "")) or ""
+        controls()
+    end
+    function editor.issue(n, profile)
+        local dev = devices[n]
+        if not dev then return "Select MXA" end
+        if dev.issue then return dev.issue end
+        if (profile and (dev.signals[profile] or 0) > 1) or (not profile and dev.repeated) then return "Duplicate feed" end
+        local obs = observations[n]
+        if obs and obs.ip == dev.ip then
+            if obs.wrongModel then return "Wrong model" end
+            if obs.uncertain then return "Reread MXA" end
+            if obs.mode and obs.mode ~= dev.mode then return "Mode mismatch" end
+        end
+        local target, seen = tableTargets[n], tableReadbacks[n]
+        if target and dev.mode=="ON" and (not seen or seen.ip~=dev.ip or not seen.active or seen.area~=target.area or seen.value~=target.value) then
+            return "Check MXA area"
+        end
+    end
+    function editor.setTableTargets(targets) tableTargets=targets end
+    function editor.isWriting() return writing end
+    c.ActiveMXA.EventHandler = function()
+        editor.setDevices(devices, slotNumber(c.ActiveMXA.String))
+        updateRoutes()
+    end
+    return editor
+end
+
+local ROOM_HTML = [====[
+<!doctype html>
+<html lang="en" data-core="false">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <link rel="icon" href="data:," />
+    <title>Room planner · Voice Lift by Zone</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #111b21;
+        --panel: #18262e;
+        --field: #20323a;
+        --line: #354951;
+        --text: #edf4f2;
+        --muted: #b1c2c2;
+        --mint: #60debd;
+        --gold: #ffc77b;
+        font:
+          15px/1.4 'Inter',
+          'Helvetica Neue',
+          Arial,
+          sans-serif;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        color: var(--text);
+        background: var(--bg);
+      }
+      button,
+      input,
+      select {
+        font: inherit;
+      }
+      button,
+      select,
+      input {
+        color: var(--text);
+        background: var(--field);
+        border: 1px solid #47616a;
+        border-radius: 5px;
+      }
+      button,
+      select {
+        cursor: pointer;
+      }
+      button {
+        padding: 7px 13px;
+        font-weight: 600;
+      }
+      button:hover:not(:disabled),
+      select:hover {
+        border-color: var(--mint);
+      }
+      button:disabled {
+        opacity: 0.4;
+        cursor: default;
+      }
+      input,
+      select {
+        min-width: 0;
+        padding: 6px 8px;
+      }
+      button:focus-visible,
+      input:focus-visible,
+      select:focus-visible,
+      summary:focus-visible,
+      #floor:focus-visible {
+        outline: 2px solid var(--mint);
+        outline-offset: 2px;
+      }
+      header,
+      .tools,
+      main,
+      footer {
+        max-width: 1600px;
+        margin: auto;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 15px;
+        padding: 19px 26px 16px;
+      }
+      .logo {
+        width: 44px;
+        height: 44px;
+        background: var(--mint);
+        border-radius: 8px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
+        color: #10242a;
+      }
+      .logo i {
+        width: 3px;
+        border-radius: 4px;
+        background: currentColor;
+      }
+      .logo i:nth-child(1),
+      .logo i:nth-child(5) {
+        height: 10px;
+      }
+      .logo i:nth-child(2) {
+        height: 22px;
+      }
+      .logo i:nth-child(3) {
+        height: 29px;
+      }
+      .logo i:nth-child(4) {
+        height: 17px;
+      }
+      h1,
+      h2,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font-size: clamp(23px, 2.2vw, 35px);
+        line-height: 1.05;
+        letter-spacing: -0.035em;
+      }
+      header p {
+        color: var(--muted);
+        margin-top: 4px;
+      }
+      .mode {
+        margin-left: auto;
+        color: var(--muted);
+        font-size: 13px;
+        display: flex;
+        align-items: center;
+        gap: 7px;
+      }
+      .mode:before {
+        content: '';
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--gold);
+      }
+      .mode.live:before {
+        background: var(--mint);
+      }
+      .band {
+        border-block: 1px solid var(--line);
+        background: #1c2c34;
+      }
+      .tools {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        flex-wrap: wrap;
+        padding: 10px 26px;
+      }
+      .tools label {
+        font-weight: 600;
+        margin-right: 2px;
+      }
+      .tools select {
+        min-width: 164px;
+      }
+      .tools button {
+        min-height: 34px;
+      }
+      .push {
+        margin-left: auto;
+      }
+      .textbtn {
+        background: transparent;
+        border-color: var(--line);
+        font-size: 13px;
+      }
+      .primary {
+        color: #092a24;
+        background: var(--mint);
+        border-color: var(--mint);
+      }
+      .primary:hover:not(:disabled) {
+        background: #8ee8d0;
+      }
+      main {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(300px, 31%);
+        gap: 14px;
+        padding: 15px 26px 0;
+        align-items: start;
+      }
+      .frame {
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        background: var(--panel);
+        overflow: hidden;
+      }
+      .canvasHead {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+        padding: 15px 17px 3px;
+      }
+      h2 {
+        font-size: 20px;
+        line-height: 1.2;
+        letter-spacing: -0.025em;
+      }
+      .canvasHead h2 {
+        margin-right: auto;
+      }
+      .canvasHead button {
+        font-size: 12px;
+        padding: 6px 9px;
+        background: transparent;
+      }
+      .planWrap {
+        padding: 0 10px;
+      }
+      #floor {
+        width: 100%;
+        height: auto;
+        display: block;
+        touch-action: none;
+        user-select: none;
+      }
+      #floor [data-kind] {
+        cursor: grab;
+      }
+      #floor.dragging,
+      #floor.dragging [data-kind] {
+        cursor: grabbing;
+      }
+      .legend {
+        display: flex;
+        gap: 14px;
+        align-items: center;
+        flex-wrap: wrap;
+        font-size: 12px;
+        color: var(--muted);
+        padding: 12px 16px;
+        border-top: 1px solid var(--line);
+      }
+      .key {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .dot,
+      .diamond,
+      .square,
+      .ring {
+        width: 12px;
+        height: 12px;
+        display: inline-block;
+      }
+      .dot {
+        background: var(--mint);
+        border-radius: 50%;
+      }
+      .diamond {
+        transform: rotate(45deg);
+        background: var(--mint);
+        width: 10px;
+        height: 10px;
+      }
+      .square {
+        border: 2px solid var(--gold);
+      }
+      .ring {
+        border: 1.5px dashed var(--mint);
+        border-radius: 50%;
+      }
+      .hint {
+        margin-left: auto;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .rail {
+        min-width: 0;
+        display: grid;
+        gap: 10px;
+      }
+      .inspect,
+      .routing {
+        padding: 14px;
+      }
+      .applyrow {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .applyrow button {
+        min-height: 36px;
+        flex: 1;
+      }
+      .sub {
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .inspect h2,
+      .routing h2 {
+        margin-bottom: 9px;
+      }
+      .pick {
+        width: 100%;
+        font-weight: 650;
+        margin: 0 0 10px;
+      }
+      .field {
+        display: grid;
+        grid-template-columns: 44% 1fr;
+        align-items: center;
+        gap: 8px;
+        margin: 6px 0;
+        font-size: 13px;
+      }
+      .field input,
+      .field select {
+        width: 100%;
+        font-size: 13px;
+      }
+      .pair {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 9px;
+      }
+      .pair .field {
+        grid-template-columns: auto minmax(40px, 1fr);
+      }
+      input[type='checkbox'] {
+        width: 16px;
+        height: 16px;
+        accent-color: var(--mint);
+        vertical-align: middle;
+        margin: 0;
+      }
+      .check {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 13px;
+        margin: 8px 0;
+      }
+      details {
+        font-size: 13px;
+        color: var(--muted);
+        margin-top: 7px;
+      }
+      summary {
+        cursor: pointer;
+      }
+      .checks {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      .matrixWrap {
+        overflow: auto;
+        max-height: 250px;
+      }
+      table {
+        border-collapse: separate;
+        border-spacing: 3px;
+        width: 100%;
+        font-variant-numeric: tabular-nums;
+        font-size: 12px;
+      }
+      th,
+      td {
+        text-align: center;
+        padding: 3px 4px;
+      }
+      th {
+        font-weight: 600;
+        color: var(--muted);
+      }
+      th:first-child {
+        text-align: left;
+        white-space: nowrap;
+      }
+      td {
+        border-radius: 3px;
+        background: #273740;
+        font-weight: 700;
+      }
+      .send {
+        background: #205147;
+        color: #92efd6;
+      }
+      .block {
+        color: #ffd59a;
+        background: #503f2d;
+      }
+      .silent {
+        color: #b0bbbd;
+        background: #2b353b;
+      }
+      .rlegend {
+        font-size: 11px;
+        color: var(--muted);
+        margin-top: 6px;
+      }
+      .rlegend b {
+        margin-right: 2px;
+      }
+      .okText {
+        color: var(--mint);
+      }
+      .goldText {
+        color: var(--gold);
+      }
+      footer {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px;
+        padding: 13px 26px 20px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      #status {
+        margin-right: auto;
+      }
+      #status.err {
+        color: var(--gold);
+      }
+      dialog {
+        background: var(--panel);
+        color: var(--text);
+        border: 1px solid #57747c;
+        border-radius: 8px;
+        padding: 19px;
+        width: min(365px, 92vw);
+      }
+      dialog::backdrop {
+        background: #081016bb;
+      }
+      dialog h2,
+      dialog p {
+        margin-bottom: 12px;
+      }
+      dialog .field {
+        grid-template-columns: 30% 1fr;
+      }
+      .actions {
+        display: flex;
+        justify-content: flex-end;
+        gap: 7px;
+        margin-top: 15px;
+      }
+      @media (min-width: 1600px) {
+        .planWrap {
+          max-width: 1050px;
+          margin: auto;
+        }
+      }
+      @media (max-width: 900px) {
+        main {
+          grid-template-columns: minmax(0, 1fr) 300px;
+          padding-inline: 12px;
+          gap: 9px;
+        }
+        .hint {
+          margin-left: 0;
+        }
+      }
+      @media (max-width: 720px) {
+        header {
+          padding: 13px 12px;
+        }
+        .tools {
+          padding: 8px 12px;
+          gap: 6px;
+        }
+        .tools select {
+          min-width: 100px;
+          max-width: 150px;
+        }
+        .push {
+          margin-left: 0;
+        }
+        .tools button {
+          font-size: 12px;
+        }
+        .mode {
+          font-size: 11px;
+        }
+        main {
+          grid-template-columns: 1fr;
+          padding-top: 10px;
+        }
+        .canvasHead {
+          padding: 10px;
+        }
+        .planWrap {
+          padding: 0 2px;
+        }
+        .legend {
+          gap: 8px;
+          padding: 8px;
+          font-size: 11px;
+        }
+        .hint {
+          width: 100%;
+        }
+        .rail {
+          grid-template-columns: 1fr;
+        }
+        .applyrow {
+          order: 0;
+        }
+        footer {
+          padding: 12px;
+        }
+        .logo {
+          width: 36px;
+          height: 36px;
+        }
+        h2 {
+          font-size: 18px;
+        }
+      }
+      @media (max-width: 720px) {
+        #floor text {
+          font-size: 17px;
+        }
+        #floor g[data-kind] text {
+          font-size: 20px;
+        }
+        #floor g[data-kind] circle[fill='transparent'] {
+          r: 24px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="logo" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+      <div>
+        <h1>Voice Lift by Zone</h1>
+        <p>Room planner</p>
+      </div>
+      <span class="mode" id="mode">Offline preview</span>
+    </header>
+    <div class="band">
+      <div class="tools">
+        <label for="presets">Preset</label
+        ><select id="presets"></select
+        ><button id="recall">Recall</button><button id="save">Save preset</button
+        ><button class="push textbtn" id="dims" title="Edit room dimensions">Room dimensions</button>
+      </div>
+    </div>
+    <main>
+      <section class="frame">
+        <div class="canvasHead">
+          <h2>Room layout</h2>
+          <button id="addMic">+ Microphone</button><button id="addSp">+ Speaker</button>
+        </div>
+        <div class="planWrap">
+          <svg
+            id="floor"
+            viewBox="0 0 840 530"
+            tabindex="0"
+            aria-label="Room plan. Select and drag an object, or move it with the arrow keys."
+          ></svg>
+        </div>
+        <div class="legend">
+          <span class="key"><i class="dot"></i>Boundary mic</span
+          ><span class="key"><i class="diamond"></i>MXA925</span
+          ><span class="key"><i class="square"></i>Speaker</span
+          ><span class="key"><i class="ring"></i>Pickup limit</span
+          ><span class="hint">Drag objects to position them.</span>
+        </div>
+      </section>
+      <aside class="rail">
+        <div class="applyrow"><button id="apply" class="primary">Apply layout</button></div>
+        <section class="frame inspect">
+          <h2>Inspector</h2>
+          <select id="pick" class="pick" aria-label="Selected object"></select>
+          <div id="fields"></div>
+        </section>
+        <section class="frame routing">
+          <h2>Routing preview</h2>
+          <div class="matrixWrap">
+            <table id="routes" aria-label="Predicted sends by input and speaker zone"></table>
+          </div>
+          <p class="rlegend">
+            <b class="okText">✓</b> Send &nbsp; <b class="goldText">×</b> Pickup zone &nbsp; <b>–</b> Inactive
+          </p>
+        </section>
+      </aside>
+    </main>
+    <footer>
+      <span id="status" role="status" aria-live="polite">Loading room…</span
+      ><span>Developed by Aron Scolaro - aronscolaro.com</span>
+    </footer>
+    <dialog id="dialog">
+      <form id="presetForm">
+        <h2>Save room preset</h2>
+        <p class="sub">
+          Save this layout and prepare its routing. Equipment assignments are shared across presets.
+        </p>
+        <label class="field">Slot<select id="saveSlot"></select></label
+        ><label class="field">Name<input id="saveName" maxlength="64" required /></label>
+        <p class="sub" id="saveNote"></p>
+        <div class="actions">
+          <button type="button" id="cancel">Cancel</button><button class="primary">Save and apply</button>
+        </div>
+      </form>
+    </dialog>
+    <script>
+      'use strict'
+      const $ = (id) => document.getElementById(id),
+        floor = $('floor'),
+        live = document.documentElement.dataset.core === 'true'
+      const token = location.hash.slice(1),
+        storageKey = 'aron.voiceLift.room.v1'
+      const AUTO = 'MXA925 / Automix',
+        OFF = 'Unused',
+        profiles = [OFF, 'Boundary', AUTO, ...Array.from({ length: 8 }, (_, i) => 'MXA925 / L' + (i + 1))]
+      const copy = (o) => JSON.parse(JSON.stringify(o)),
+        clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v)),
+        fmt = (n) => Number(n.toFixed(2)).toString()
+      const escapeHTML = (t) =>
+        String(t).replace(
+          /[&<>"']/g,
+          (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]
+        )
+      let base,
+        p,
+        h,
+        offline,
+        storageUsable = true,
+        selected = { kind: 'mic', i: 0 },
+        busy = false,
+        drag = null,
+        frame = null
+      function status(s, bad = false) {
+        $('status').textContent = s
+        $('status').classList.toggle('err', bad)
+      }
+      function half(t) {
+        return t.angle % 180 === 0 ? [t.w / 2, t.h / 2] : [t.h / 2, t.w / 2]
+      }
+      function demo() {
+        const positions = [
+          [4.15, 4.18],
+          [7.35, 3.72],
+          [6.1, 5.55],
+          [4.6, 3.5],
+          [7, 4.4],
+          [6, 4]
+        ]
+        const layout = {
+          v: 1,
+          width: 12,
+          depth: 8,
+          zones: 4,
+          desk: { x: 5.8, y: 3.95, w: 5.3, h: 2.05, angle: 0 },
+          mics: positions.map(([x, y], i) => ({
+            x,
+            y,
+            attached: i < 2,
+            follow: i === 2,
+            angle: 0,
+            radius: i === 2 ? 0.7 : 1.35,
+            extra: [false, false, false, false]
+          })),
+          speakers: [
+            [1.1, 6.7],
+            [10.8, 6.8],
+            [1.1, 1.25],
+            [10.8, 1.25]
+          ].map(([x, y], i) => ({ x, y, zone: i + 1 }))
+        }
+        const hardware = {
+          sources: ['Boundary mic 1', 'Boundary mic 2', 'Ceiling array', 'Mic 4', 'Mic 5', 'Mic 6'].map(
+            (name, i) => ({ name, profile: i < 2 ? 'Boundary' : i === 2 ? AUTO : OFF, device: 1 })
+          ),
+          ips: ['192.0.2.21', '', '', '', '', ''],
+          outputs: ['Front left', 'Front right', 'Rear left', 'Rear right'].map((name) => ({ name, automix: true }))
+        }
+        const second = copy(layout)
+        const dx = -2,
+          dy = 0.35
+        second.desk.x += dx
+        second.desk.y += dy
+        second.desk.angle = 90
+        for (const m of second.mics.filter((m) => m.attached)) {
+          const a = m.x - layout.desk.x,
+            b = m.y - layout.desk.y
+          m.x = second.desk.x - b
+          m.y = second.desk.y + a
+        }
+        return {
+          layout,
+          hardware,
+          revision: 1,
+          slot: 1,
+          slots: [
+            { name: 'Boardroom', layout: copy(layout) },
+            { name: 'Presentation', layout: second },
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ]
+        }
+      }
+      function offlineState() {
+        return {
+          layout: copy(offline.layout),
+          hardware: copy(offline.hardware),
+          revision: offline.revision,
+          slot: offline.slot,
+          presets: offline.slots.map((s) => s?.name || ''),
+          issues: []
+        }
+      }
+      function readOffline() {
+        if (storageUsable)
+          try {
+            const saved = JSON.parse(localStorage.getItem(storageKey))
+            if (saved?.layout?.v === 1 && saved.slots?.length === 8) return saved
+          } catch (e) {
+            storageUsable = false
+          }
+        return offline || demo()
+      }
+      async function request(path, data) {
+        const options = { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' }
+        if (data) {
+          options.method = 'POST'
+          options.headers['Content-Type'] = 'application/json'
+          options.body = JSON.stringify(data)
+        }
+        const res = await fetch(path, options)
+        const result = await res.json()
+        if (!res.ok) throw Error(result.error || 'Could not contact the room editor.')
+        return result
+      }
+      function option(v, t) {
+        const o = document.createElement('option')
+        o.value = v
+        o.textContent = t
+        return o
+      }
+      function loadState(state) {
+        base = state
+        p = copy(state.layout)
+        h = copy(state.hardware)
+        const pick = $('presets')
+        pick.replaceChildren(...state.presets.map((s, i) => option(i + 1, i + 1 + ' · ' + (s || 'Empty slot'))))
+        pick.value = state.slot || 1
+        if (
+          (selected.kind === 'mic' && (!h.sources[selected.i] || h.sources[selected.i].profile === OFF)) ||
+          (selected.kind === 'speaker' && !p.speakers[selected.i])
+        )
+          selected = { kind: 'table', i: 0 }
+        render()
+      }
+      function current() {
+        return selected.kind === 'table'
+          ? p.desk
+          : selected.kind === 'mic'
+            ? p.mics[selected.i]
+            : selected.kind === 'speaker'
+              ? p.speakers[selected.i]
+              : null
+      }
+      function micLabel(i) {
+        const s = h.sources[i]
+        return 'M' + (i + 1) + ' · ' + (s.name || s.profile)
+      }
+      function choose(kind, i = 0) {
+        selected = { kind, i }
+        render()
+      }
+      function geometry() {
+        const scale = Math.min(752 / p.width, 444 / p.depth)
+        return { scale, left: (840 - p.width * scale) / 2 + 9, bottom: (500 + p.depth * scale) / 2 + 7 }
+      }
+      function tableBounds() {
+        const [a, b] = half(p.desk)
+        return [p.desk.x - a, p.desk.y - b, p.desk.x + a, p.desk.y + b]
+      }
+      function rules(i) {
+        const m = p.mics[i],
+          s = h.sources[i],
+          ds = Array(h.outputs.length).fill(Infinity),
+          present = ds.map(() => false)
+        const [x0, y0, x1, y1] = tableBounds()
+        for (const sp of p.speakers) {
+          let dx = sp.x - m.x,
+            dy = sp.y - m.y
+          if (m.follow && s.profile === AUTO) {
+            dx = Math.max(x0 - sp.x, sp.x - x1, 0)
+            dy = Math.max(y0 - sp.y, sp.y - y1, 0)
+          }
+          const z = sp.zone - 1
+          ds[z] = Math.min(ds[z], dx * dx + dy * dy)
+          present[z] = true
+        }
+        const cutoff = Math.max(Math.min(...ds), m.radius * m.radius) + 1e-7
+        return ds.map((distance, z) =>
+          !present[z]
+            ? 'inactive'
+            : m.extra[z] || distance <= cutoff
+              ? 'blocked'
+              : s.profile === OFF || (s.profile === AUTO && !h.outputs[z].automix)
+                ? 'inactive'
+                : 'send'
+        )
+      }
+      function hardwareError() {
+        const ips = new Map(),
+          modes = new Map(),
+          feeds = new Set()
+        for (const [i, s] of h.sources.entries()) {
+          if (s.profile === OFF || s.profile === 'Boundary') continue
+          const raw = h.ips[s.device - 1].trim(),
+            octets = raw.split('.').map(Number)
+          if (
+            !/^\d{1,3}(\.\d{1,3}){3}$/.test(raw) ||
+            octets.some((n) => n > 255) ||
+            octets[0] < 1 ||
+            octets[0] > 223
+          )
+            return 'Enter a valid control IP for MXA ' + s.device + '.'
+          const ip = octets.join('.')
+          if (ips.has(ip) && ips.get(ip) !== s.device) return 'Each physical MXA needs its own control IP.'
+          ips.set(ip, s.device)
+          const mode = s.profile === AUTO ? 'auto' : 'lobe'
+          if (modes.has(s.device) && modes.get(s.device) !== mode)
+            return 'MXA ' + s.device + ' has conflicting coverage modes.'
+          modes.set(s.device, mode)
+          const feed = s.device + '/' + s.profile
+          if (feeds.has(feed)) return 'Two inputs use the same MXA feed.'
+          feeds.add(feed)
+          const m = p.mics[i]
+          if (s.profile === AUTO && m.follow) {
+            let dx = p.desk.x - m.x,
+              dy = p.desk.y - m.y,
+              [a, b] = half(p.desk)
+            for (let n = 0; n < m.angle / 90; n++) {
+              ;[dx, dy] = [dy, -dx]
+              ;[a, b] = [b, a]
+            }
+            const [x1, y2, x2, y1] = [dx - a, dy + b, dx + a, dy - b].map((v) => Math.floor(v * 100 + 0.5))
+            if (
+              [x1, y2, x2, y1].some((v) => Math.abs(v) > 1524) ||
+              Math.min(x2 - x1, y2 - y1) < 183 ||
+              Math.max(x2 - x1, y2 - y1) > 1524 ||
+              Math.hypot((x1 + x2) / 2, (y1 + y2) / 2) > 762
+            )
+              return 'The table footprint is outside the supported MXA coverage limits.'
+          }
+        }
+        return ''
+      }
+      function drawMatrix() {
+        const t = $('routes')
+        t.replaceChildren()
+        const head = t.createTHead().insertRow()
+        function th(row, text) {
+          const el = document.createElement('th')
+          el.textContent = text
+          row.append(el)
+          return el
+        }
+        th(head, 'Source')
+        h.outputs.forEach((o, i) => (th(head, 'Z' + (i + 1)).title = o.name))
+        const body = t.createTBody()
+        h.sources.forEach((s, i) => {
+          if (s.profile === OFF) return
+          const row = body.insertRow()
+          th(row, 'M' + (i + 1)).title = micLabel(i)
+          rules(i).forEach((r, z) => {
+            const c = row.insertCell()
+            const issue =
+              s.profile !== 'Boundary' &&
+              (!h.ips[s.device - 1]?.trim() ||
+                (base.issues?.[i] &&
+                  JSON.stringify(s) === JSON.stringify(base.hardware.sources[i]) &&
+                  h.ips[s.device - 1] === base.hardware.ips[s.device - 1]))
+            if (issue && r === 'send' && base.issues?.[i] !== 'Check MXA area') r = 'inactive'
+            c.className = { send: 'send', blocked: 'block', inactive: 'silent' }[r]
+            c.textContent = { send: '✓', blocked: '×', inactive: '–' }[r]
+            c.dataset.route = r
+            c.title =
+              micLabel(i) +
+              ' → Z' +
+              (z + 1) +
+              ' · ' +
+              { send: 'Eligible send', blocked: 'Local pickup zone', inactive: 'Inactive' }[r]
+          })
+        })
+        if (!body.rows.length) {
+          const cell = body.insertRow().insertCell()
+          cell.colSpan = h.outputs.length + 1
+          cell.textContent = 'Add a microphone to preview routing.'
+        }
+      }
+      function drawFloor() {
+        const g = geometry(),
+          x = (v) => g.left + v * g.scale,
+          y = (v) => g.bottom - v * g.scale,
+          W = p.width * g.scale,
+          H = p.depth * g.scale
+        const tick =
+          Math.max(p.width, p.depth) > 45
+            ? 10
+            : Math.max(p.width, p.depth) > 22
+              ? 5
+              : Math.max(p.width, p.depth) > 14
+                ? 2
+                : 1
+        const parts = []
+        function line(x1, y1, x2, y2, color, width = 1) {
+          return (
+            '<path d="M' +
+            x1 +
+            ' ' +
+            y1 +
+            'L' +
+            x2 +
+            ' ' +
+            y2 +
+            '" stroke="' +
+            color +
+            '" stroke-width="' +
+            width +
+            '"/>'
+          )
+        }
+        function txt(a, b, s, color = '#b6c7c9', anchor = 'middle', size = 12) {
+          return (
+            '<text x="' +
+            a +
+            '" y="' +
+            b +
+            '" text-anchor="' +
+            anchor +
+            '" font-size="' +
+            size +
+            '" fill="' +
+            color +
+            '">' +
+            escapeHTML(s) +
+            '</text>'
+          )
+        }
+        function rect(a, b, w, h, fill, stroke, rx = 0) {
+          return (
+            '<rect x="' +
+            a +
+            '" y="' +
+            b +
+            '" width="' +
+            w +
+            '" height="' +
+            h +
+            '" rx="' +
+            rx +
+            '" fill="' +
+            fill +
+            '" stroke="' +
+            stroke +
+            '"/>'
+          )
+        }
+        function circle(a, b, r, fill, stroke = 'none') {
+          return '<circle cx="' + a + '" cy="' + b + '" r="' + r + '" fill="' + fill + '" stroke="' + stroke + '"/>'
+        }
+        function group(k, i, name) {
+          return (
+            '<g data-kind="' +
+            k +
+            '" data-i="' +
+            i +
+            '" role="button" aria-label="' +
+            escapeHTML(name) +
+            '"><title>' +
+            escapeHTML(name) +
+            '</title>'
+          )
+        }
+        parts.push(rect(x(0), y(p.depth), W, H, '#122029', '#82999d'))
+        for (let j = 0; j <= p.width + 0.001; j += tick / 2) {
+          parts.push(line(x(j), y(0), x(j), y(p.depth), '#2a3c44', j % tick === 0 ? 1 : 0.5))
+          if (j % tick === 0) parts.push(txt(x(j), y(p.depth) - 9, fmt(j) + ' m'))
+        }
+        for (let j = 0; j <= p.depth + 0.001; j += tick / 2) {
+          parts.push(line(x(0), y(j), x(p.width), y(j), '#2a3c44', j % tick === 0 ? 1 : 0.5))
+          if (j % tick === 0) parts.push(txt(x(0) - 7, y(j) + 4, fmt(j) + ' m', '#b6c7c9', 'end'))
+        }
+        const d = p.desk,
+          a = (d.w * g.scale) / 2,
+          b = (d.h * g.scale) / 2
+        parts.push(
+          group('table', 0, 'Table'),
+          '<g transform="translate(' + x(d.x) + ' ' + y(d.y) + ') rotate(' + -d.angle + ')">'
+        )
+        const chair = (cx, cy, w, h) => rect(cx - w / 2, cy - h / 2, w, h, '#27353a', '#8b9898', Math.min(w, h) / 3)
+        for (const sign of [-1, 1]) {
+          for (const f of [-0.65, 0, 0.65])
+            parts.push(chair(a * f, sign * (b + 5), Math.min(35, a * 0.44), Math.min(20, b * 0.5)))
+          parts.push(chair(sign * (a + 4), 0, Math.min(18, a * 0.3), Math.min(32, b * 0.8)))
+        }
+        parts.push(
+          rect(
+            -a,
+            -b,
+            2 * a,
+            2 * b,
+            '#51483e',
+            selected.kind === 'table' ? '#77e8c9' : '#b6a38c',
+            Math.min(15, a / 3, b / 3)
+          ),
+          '</g>',
+          txt(x(d.x), y(d.y) + 4, 'Table', '#f5ede1', 'middle', 14),
+          '</g>'
+        )
+        const selectedMic = selected.kind === 'mic' ? p.mics[selected.i] : null
+        if (selectedMic) {
+          const m = selectedMic,
+            s = h.sources[selected.i]
+          let shape
+          if (m.follow && s.profile === AUTO) {
+            const [x0, y0, x1, y1] = tableBounds(),
+              r = m.radius * g.scale
+            shape =
+              '<rect x="' +
+              (x(x0) - r) +
+              '" y="' +
+              (y(y1) - r) +
+              '" width="' +
+              ((x1 - x0) * g.scale + 2 * r) +
+              '" height="' +
+              ((y1 - y0) * g.scale + 2 * r) +
+              '" rx="' +
+              r +
+              '"'
+          } else shape = '<circle cx="' + x(m.x) + '" cy="' + y(m.y) + '" r="' + g.scale * m.radius + '"'
+          parts.push(
+            '<defs><clipPath id="roomClip">' + rect(x(0), y(p.depth), W, H, 'white', 'none') + '</clipPath></defs>',
+            shape +
+              ' fill="none" stroke="#5cd9b9" stroke-dasharray="5 5" opacity=".88" pointer-events="none" clip-path="url(#roomClip)"/>'
+          )
+        }
+        for (const [i, s] of p.speakers.entries()) {
+          const X = x(s.x),
+            Y = y(s.y),
+            sel = selected.kind === 'speaker' && selected.i === i
+          parts.push(
+            group('speaker', i, 'Speaker ' + (i + 1) + ' · Z' + s.zone),
+            circle(X, Y, 18, 'transparent'),
+            rect(X - 11, Y - 11, 22, 22, sel ? '#6a502f' : '#252c2c', '#ffc77b', 3),
+            '<path d="M' +
+              (X - 6) +
+              ' ' +
+              (Y - 2) +
+              'h3l5-4v12l-5-4h-3z" fill="none" stroke="#ffc77b" stroke-width="1.6"/>',
+            txt(X, Y + (Y + 28 > y(0) ? -17 : 26), 'Z' + s.zone, '#ffd095', 'middle', 13),
+            '</g>'
+          )
+        }
+        h.sources.forEach((s, i) => {
+          if (s.profile === OFF) return
+          const m = p.mics[i],
+            X = x(m.x),
+            Y = y(m.y),
+            sel = selected.kind === 'mic' && selected.i === i
+          parts.push(group('mic', i, micLabel(i)), circle(X, Y, 18, 'transparent'))
+          if (sel) parts.push(circle(X, Y, 13, 'none', '#ecfff7'))
+          if (s.profile === 'Boundary') parts.push(circle(X, Y, 8, '#65dcb8', '#143d34'))
+          else
+            parts.push('<path d="M' + X + ' ' + (Y - 10) + 'l10 10-10 10-10-10z" fill="#65dcb8" stroke="#143d34"/>')
+          const right = X > x(p.width) - 62
+          parts.push(
+            txt(
+              X + (right ? -15 : 15),
+              Y + 4,
+              s.profile === AUTO ? 'MXA ' + s.device : 'M' + (i + 1),
+              '#f0f6f3',
+              right ? 'end' : 'start',
+              13
+            ),
+            '</g>'
+          )
+        })
+        floor.innerHTML = parts.join('')
+      }
+
+      function drawInspector() {
+        const picker = $('pick')
+        picker.replaceChildren(option('room:0', 'Room dimensions'), option('table:0', 'Table'))
+        h.sources.forEach((s, i) => {
+          if (s.profile !== OFF) picker.append(option('mic:' + i, micLabel(i)))
+        })
+        p.speakers.forEach((s, i) => picker.append(option('speaker:' + i, 'Speaker ' + (i + 1) + ' · Z' + s.zone)))
+        picker.value = selected.kind + ':' + selected.i
+        const panel = $('fields')
+        panel.replaceChildren()
+        const obj = current(),
+          i = selected.i
+        function label(text, input, container = panel) {
+          const el = document.createElement('label')
+          el.className = 'field'
+          el.append(document.createTextNode(text), input)
+          container.append(el)
+          return input
+        }
+        function input(text, value, fn, { min, max, step, container = panel, type = 'number', key } = {}) {
+          const el = document.createElement('input')
+          el.type = type
+          if (type === 'number') {
+            el.step = step || '.01'
+            el.min = min ?? 0
+            el.max = max ?? 100
+          } else el.maxLength = 256
+          el.value = typeof value === 'number' ? fmt(value) : value
+          if (key) el.dataset.coord = key
+          el.onchange = () => {
+            try {
+              if (!el.checkValidity() || (type === 'number' && (!el.value || !Number.isFinite(el.valueAsNumber))))
+                throw Error('Enter a value within the field limits.')
+              fn(type === 'number' ? el.valueAsNumber : el.value)
+              changed(true)
+            } catch (e) {
+              drawInspector()
+              status(e.message, true)
+            }
+          }
+          return label(text, el, container)
+        }
+        function select(text, value, opts, fn) {
+          const el = document.createElement('select')
+          for (const [v, s] of opts) el.append(option(v, s))
+          el.value = value
+          el.onchange = () => {
+            try {
+              fn(el.value)
+              changed(true)
+            } catch (e) {
+              drawInspector()
+              status(e.message, true)
+            }
+          }
+          return label(text, el)
+        }
+        function check(text, val, fn, container = panel) {
+          const el = document.createElement('input')
+          el.type = 'checkbox'
+          el.checked = val
+          const l = document.createElement('label')
+          l.className = 'check'
+          l.append(el, document.createTextNode(text))
+          container.append(l)
+          el.onchange = () => {
+            fn(el.checked)
+            changed(true)
+          }
+          return el
+        }
+        function smallButton(text, fn) {
+          const el = document.createElement('button')
+          el.textContent = text
+          el.className = 'textbtn'
+          el.onclick = fn
+          panel.append(el)
+        }
+        function pair() {
+          const div = document.createElement('div')
+          div.className = 'pair'
+          panel.append(div)
+          return div
+        }
+        function roomSize(w, d) {
+          const sx = w / p.width,
+            sy = d / p.depth
+          p.width = w
+          p.depth = d
+          for (const o of [p.desk, ...p.speakers, ...p.mics]) {
+            o.x *= sx
+            o.y *= sy
+          }
+          const straight = p.desk.angle % 180 === 0
+          p.desk.w = clamp(p.desk.w * (straight ? sx : sy), 0.4, straight ? w : d)
+          p.desk.h = clamp(p.desk.h * (straight ? sy : sx), 0.4, straight ? d : w)
+          fitTable(p.desk.x, p.desk.y)
+        }
+        if (selected.kind === 'room') {
+          input('Width (m)', p.width, (w) => roomSize(w, p.depth), { min: 2, max: 100 })
+          input('Depth (m)', p.depth, (d) => roomSize(p.width, d), { min: 2, max: 100 })
+          return
+        }
+        if (selected.kind === 'mic') {
+          const s = h.sources[i]
+          input('Name', s.name, (v) => (s.name = v), { type: 'text' })
+          select(
+            'Signal',
+            s.profile,
+            profiles.map((v) => [v, v]),
+            (v) => {
+              s.profile = v
+              if (v !== 'Boundary') obj.attached = false
+              if (v === OFF) selected = { kind: 'table', i: 0 }
+            }
+          )
+        }
+        if (selected.kind === 'speaker') {
+          select(
+            'Output zone',
+            obj.zone,
+            h.outputs.map((z, j) => [j + 1, 'Z' + (j + 1) + (z.name ? ' · ' + z.name : '')]),
+            (v) => (obj.zone = Number(v))
+          )
+          const z = h.outputs[obj.zone - 1]
+          input('Zone name', z.name, (v) => (z.name = v), { type: 'text' })
+          check('Receive Automix', z.automix, (v) => (z.automix = v))
+        }
+        const xy = pair()
+        input('X (m)', obj.x, (v) => move(selected.kind, i, v, obj.y), { max: p.width, container: xy, key: 'x' })
+        input('Y (m)', obj.y, (v) => move(selected.kind, i, obj.x, v), { max: p.depth, container: xy, key: 'y' })
+        const rotations = [0, 90, 180, 270].map((a) => [a, a + '°'])
+        if (selected.kind === 'table') {
+          const wh = pair()
+          input('Width', obj.w, (v) => sizeTable(v, obj.h), { min: 0.4, max: 100, container: wh })
+          input('Depth', obj.h, (v) => sizeTable(obj.w, v), { min: 0.4, max: 100, container: wh })
+          select('Rotation', obj.angle, rotations, (v) => rotateTable(Number(v)))
+          return
+        }
+        if (selected.kind === 'speaker') {
+          if (p.speakers.length > 1)
+            smallButton('Remove speaker', () => {
+              p.speakers.splice(i, 1)
+              selected = { kind: 'table', i: 0 }
+              changed(true)
+            })
+          return
+        }
+        const s = h.sources[i]
+        input('Exclusion radius (m)', obj.radius, (v) => (obj.radius = v), { max: 30 })
+        if (s.profile === 'Boundary') {
+          check('Attach to table', obj.attached, (v) => {
+            obj.attached = v
+            if (v) move('mic', i, obj.x, obj.y)
+          })
+        } else {
+          select(
+            'Physical array',
+            s.device,
+            h.ips.map((_, j) => [j + 1, 'MXA ' + (j + 1)]),
+            (v) => (s.device = Number(v))
+          )
+          const ip = input(
+            'Control IP · MXA ' + s.device,
+            h.ips[s.device - 1],
+            (v) => (h.ips[s.device - 1] = v.trim()),
+            { type: 'text' }
+          )
+          ip.placeholder = 'Enter control IP'
+          ip.required = true
+          if (s.profile === AUTO) {
+            check('Use table footprint', obj.follow, (v) => (obj.follow = v))
+            if (obj.follow) {
+              input('MXA area (1–8)', obj.area || 1, (v) => (obj.area = v), { min: 1, max: 8, step: 1 })
+              select('Array rotation', obj.angle, rotations, (v) => (obj.angle = Number(v)))
+              const note = document.createElement('p')
+              note.className = 'sub'
+              note.textContent =
+                'On the MXA925 tab, read this dynamic area, then use the table bounds and apply the rectangle.'
+              panel.append(note)
+            }
+          }
+        }
+        const det = document.createElement('details'),
+          sum = document.createElement('summary'),
+          boxes = document.createElement('div')
+        sum.textContent = 'Additional pickup zones'
+        boxes.className = 'checks'
+        det.append(sum, boxes)
+        panel.append(det)
+        h.outputs.forEach((_, z) => check('Z' + (z + 1), obj.extra[z], (v) => (obj.extra[z] = v), boxes))
+      }
+      function render() {
+        $('dims').textContent = 'Room dimensions · ' + fmt(p.width) + ' × ' + fmt(p.depth) + ' m'
+        $('addMic').disabled = busy || !h.sources.some((s) => s.profile === OFF)
+        $('addSp').disabled = busy || p.speakers.length >= 64
+        $('apply').disabled = busy
+        $('save').disabled = busy
+        $('recall').disabled = busy || !base.presets[Number($('presets').value) - 1]
+        drawFloor()
+        drawInspector()
+        drawMatrix()
+      }
+      function changed(full = false) {
+        if (full) render()
+        else {
+          drawFloor()
+          drawMatrix()
+          const obj = current()
+          if (obj)
+            document.querySelectorAll('[data-coord]').forEach((el) => (el.value = fmt(obj[el.dataset.coord])))
+        }
+        status('Draft updated · Apply layout or save it as a preset.')
+      }
+      function attached(i) {
+        return h.sources[i].profile === 'Boundary' && p.mics[i].attached
+      }
+      function fitTable(nx, ny) {
+        const d = p.desk,
+          [a, b] = half(d),
+          cx = clamp(nx, a, p.width - a),
+          cy = clamp(ny, b, p.depth - b),
+          dx = cx - d.x,
+          dy = cy - d.y
+        for (let i = 0; i < p.mics.length; i++)
+          if (attached(i)) {
+            const m = p.mics[i]
+            m.x = clamp(m.x + dx, cx - a, cx + a)
+            m.y = clamp(m.y + dy, cy - b, cy + b)
+          }
+        d.x = cx
+        d.y = cy
+      }
+      function sizeTable(w, depth) {
+        const d = p.desk,
+          straight = d.angle % 180 === 0
+        if (w > (straight ? p.width : p.depth) || depth > (straight ? p.depth : p.width))
+          throw Error('The table must fit inside the room.')
+        d.w = w
+        d.h = depth
+        fitTable(d.x, d.y)
+      }
+      function rotateTable(angle) {
+        const d = p.desk,
+          t = { ...d, angle },
+          [a, b] = half(t)
+        if (a * 2 > p.width || b * 2 > p.depth) throw Error('The rotated table must fit inside the room.')
+        const turns = ((angle - d.angle + 360) % 360) / 90
+        for (let i = 0; i < p.mics.length; i++)
+          if (attached(i)) {
+            const m = p.mics[i]
+            let dx = m.x - d.x,
+              dy = m.y - d.y
+            for (let q = 0; q < turns; q++) {
+              const prev = dx
+              dx = -dy
+              dy = prev
+            }
+            m.x = d.x + dx
+            m.y = d.y + dy
+          }
+        d.angle = angle
+        fitTable(d.x, d.y)
+      }
+      function move(kind, i, nx, ny) {
+        if (kind === 'table') {
+          fitTable(nx, ny)
+          return
+        }
+        const o = kind === 'mic' ? p.mics[i] : p.speakers[i]
+        let bounds = [0, 0, p.width, p.depth]
+        if (kind === 'mic' && attached(i)) bounds = tableBounds()
+        o.x = clamp(nx, bounds[0], bounds[2])
+        o.y = clamp(ny, bounds[1], bounds[3])
+      }
+      function point(e) {
+        const svg = floor.createSVGPoint()
+        svg.x = e.clientX
+        svg.y = e.clientY
+        const at = svg.matrixTransform(floor.getScreenCTM().inverse()),
+          g = geometry()
+        return { x: (at.x - g.left) / g.scale, y: (g.bottom - at.y) / g.scale }
+      }
+      floor.addEventListener('pointerdown', (e) => {
+        if (!base || busy || drag || e.button !== 0) return
+        const node = e.target.closest('[data-kind]')
+        if (!node) return
+        const kind = node.dataset.kind,
+          i = Number(node.dataset.i)
+        choose(kind, i)
+        const obj = current(),
+          at = point(e)
+        drag = { id: e.pointerId, kind, i, dx: obj.x - at.x, dy: obj.y - at.y }
+        floor.focus({ preventScroll: true })
+        floor.setPointerCapture(e.pointerId)
+        floor.classList.add('dragging')
+        e.preventDefault()
+      })
+      floor.addEventListener('pointermove', (e) => {
+        if (!drag || e.pointerId !== drag.id) return
+        const at = point(e)
+        move(drag.kind, drag.i, at.x + drag.dx, at.y + drag.dy)
+        if (!frame)
+          frame = requestAnimationFrame(() => {
+            frame = null
+            changed()
+          })
+      })
+      function end(e) {
+        if (!drag || drag.id !== e.pointerId) return
+        drag = null
+        floor.classList.remove('dragging')
+        if (floor.hasPointerCapture(e.pointerId)) floor.releasePointerCapture(e.pointerId)
+      }
+      floor.addEventListener('pointerup', end)
+      floor.addEventListener('pointercancel', end)
+      floor.addEventListener('lostpointercapture', end)
+      floor.addEventListener('keydown', (e) => {
+        if (!base || busy || !current()) return
+        const deltas = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowDown: [0, -1], ArrowUp: [0, 1] }
+        if (!deltas[e.key]) return
+        e.preventDefault()
+        const o = current(),
+          d = deltas[e.key],
+          v = e.shiftKey ? 0.5 : 0.1
+        move(selected.kind, selected.i, o.x + v * d[0], o.y + v * d[1])
+        changed()
+      })
+      $('pick').onchange = (e) => {
+        const [kind, i] = e.target.value.split(':')
+        choose(kind, Number(i))
+      }
+      $('dims').onclick = () => choose('room')
+      $('addMic').onclick = () => {
+        const i = h.sources.findIndex((s) => s.profile === OFF)
+        if (i < 0) return
+        h.sources[i].profile = 'Boundary'
+        p.mics[i].x = p.desk.x
+        p.mics[i].y = p.desk.y
+        p.mics[i].attached = true
+        selected = { kind: 'mic', i }
+        changed(true)
+      }
+      $('addSp').onclick = () => {
+        if (p.speakers.length >= 64) return
+        let zone = h.outputs.findIndex((_, z) => !p.speakers.some((s) => s.zone === z + 1)) + 1
+        p.speakers.push({ zone: zone || 1, x: p.width * 0.5, y: p.depth * 0.8 })
+        selected = { kind: 'speaker', i: p.speakers.length - 1 }
+        changed(true)
+      }
+      $('presets').onchange = () => {
+        $('recall').disabled = busy || !base.presets[Number($('presets').value) - 1]
+      }
+      function saveInfo() {
+        const n = Number($('saveSlot').value),
+          name = base.presets[n - 1]
+        $('saveName').value = name || ''
+        $('saveNote').textContent = name ? 'Saving replaces “' + name + '” in this slot.' : 'This slot is empty.'
+      }
+      $('save').onclick = () => {
+        const el = $('saveSlot')
+        el.replaceChildren(...base.presets.map((s, i) => option(i + 1, i + 1 + ' · ' + (s || 'Empty slot'))))
+        el.value = $('presets').value
+        saveInfo()
+        $('dialog').showModal()
+        $('saveName').focus()
+        $('saveName').select()
+      }
+      $('cancel').onclick = () => $('dialog').close()
+      $('saveSlot').onchange = saveInfo
+      $('presetForm').onsubmit = (e) => {
+        e.preventDefault()
+        const name = $('saveName').value.trim()
+        if (!name || new TextEncoder().encode(name).length > 64) {
+          $('saveNote').textContent = 'Enter a name between 1 and 64 bytes.'
+          return
+        }
+        $('dialog').close()
+        run('save', Number($('saveSlot').value), name)
+      }
+      $('recall').onclick = () => run('recall', Number($('presets').value))
+      $('apply').onclick = () => run('apply')
+      async function run(action, slot, name) {
+        if (busy || !base) return
+        if (action !== 'recall') {
+          const err = hardwareError()
+          if (err) {
+            status(err, true)
+            return
+          }
+        }
+        const req = { action, slot, name, revision: base.revision }
+        if (action !== 'recall') {
+          req.layout = p
+          req.hardware = h
+        }
+        busy = true
+        document.querySelector('main').inert = true
+        $('save').disabled = true
+        $('recall').disabled = true
+        try {
+          let result,
+            persistent = true
+          if (live) result = await request('/edit', req)
+          else {
+            const stored = readOffline()
+            if (stored.revision !== base.revision)
+              throw Error('A different preview changed the room. Reload before applying this draft.')
+            if (action === 'recall') {
+              const saved = offline.slots[slot - 1]
+              if (!saved) throw Error('This preset slot is empty.')
+              offline.layout = copy(saved.layout)
+            } else {
+              offline.layout = copy(p)
+              offline.hardware = copy(h)
+              if (action === 'save') offline.slots[slot - 1] = { name, layout: copy(p) }
+            }
+            if (slot) offline.slot = slot
+            offline.revision++
+            try {
+              localStorage.setItem(storageKey, JSON.stringify(offline))
+              storageUsable = true
+            } catch (e) {
+              persistent = storageUsable = false
+            }
+            result = offlineState()
+          }
+          loadState(result)
+          const summary =
+            action === 'recall'
+              ? 'Recalled ' + base.presets[slot - 1]
+              : action === 'save'
+                ? 'Saved ' + name
+                : 'Layout applied'
+          status(
+            summary +
+              ' · ' +
+              (live
+                ? base.issues?.includes('Check MXA area')
+                  ? 'Voice lift is muted. Verify the table area on the MXA925 tab.'
+                  : 'Voice lift is muted.'
+                : persistent
+                  ? 'Saved in this browser.'
+                  : 'Saved for this session only.')
+          )
+        } catch (e) {
+          status(e.message, true)
+        } finally {
+          busy = false
+          document.querySelector('main').inert = false
+          render()
+        }
+      }
+      async function start() {
+        document.querySelector('main').inert = true
+        document.querySelector('.tools').inert = true
+        if (live) {
+          $('mode').textContent = 'Q-SYS room editor'
+          $('mode').classList.add('live')
+        }
+        try {
+          if (live) {
+            if (!token) throw Error('Open the complete editor address shown in the Room planner tab.')
+            loadState(await request('/state'))
+          } else {
+            offline = readOffline()
+            loadState(offlineState())
+          }
+          document.querySelector('main').inert = false
+          document.querySelector('.tools').inert = false
+          status(
+            live
+              ? 'Connected to the plugin · Position equipment and apply the layout.'
+              : 'Simulated room · Drag the table or recall a preset to compare layouts.'
+          )
+        } catch (e) {
+          document.querySelector('main').inert = true
+          document.querySelector('.tools').inert = true
+          status(e.message, true)
+        }
+      }
+      start()
+    </script>
+  </body>
+</html>
+]====]
+
+local function roomPlanner(c, inputs, zones, disarm, refresh, network, html)
+    local json = require("rapidjson")
+    local currentRevision, lastSignature = 0, nil
+    local function encode(value)
+        return assert(json.encode(value, { sort_keys = true }))
+    end
+    local function number(n, lo, hi)
+        return type(n) == "number" and n >= lo and n <= hi
+    end
+    local function integer(n, lo, hi)
+        return number(n, lo, hi) and n % 1 == 0
+    end
+    local function roomText(s, max)
+        return type(s) == "string" and #s <= max and not s:find("%c")
+    end
+    local function turn(angle)
+        return integer(angle, 0, 270) and angle % 90 == 0
+    end
+    local function half(t)
+        if t.angle % 180 == 0 then return t.w / 2, t.h / 2 end
+        return t.h / 2, t.w / 2
+    end
+    local function defaults(w, h)
+        local p = { v = 1, width = w, depth = h, zones = zones, mics = {}, speakers = {},
+            desk = { x = w / 2, y = h / 2, w = w * .42, h = h * .25, angle = 0 } }
+        for i = 1, inputs do
+            local m = { x = w * (.35 + ((i-1) % 3) * .15), y = h * (.42 + (math.floor((i-1)/3) % 3) * .08),
+                radius = 1.5, attached = false, follow = false, angle = 0, area = 1, extra = {} }
+            for z = 1, zones do m.extra[z] = false end
+            p.mics[i] = m
+        end
+        for z = 1, zones do
+            local top = math.ceil(zones / 2)
+            local n = z <= top and top or zones - top
+            local col = z <= top and z or z - top
+            local x = n == 1 and .5 or .12 + .76 * (col - 1) / (n - 1)
+            p.speakers[z] = { x = w * x, y = h * (z <= top and .85 or .15), zone = z }
+        end
+        return p
+    end
+    local function validate(p, ni, nz)
+        assert(type(p) == "table" and p.v == 1 and number(p.width, 2, 100) and number(p.depth, 2, 100), "Invalid room dimensions.")
+        local function inside(o)
+            return type(o) == "table" and number(o.x, 0, p.width) and number(o.y, 0, p.depth)
+        end
+        local t = p.desk
+        assert(inside(t) and number(t.w, .4, 100) and number(t.h, .4, 100) and turn(t.angle), "Invalid table dimensions or rotation.")
+        local hw, hh = half(t)
+        assert(t.x >= hw-.00001 and t.x <= p.width-hw+.00001 and t.y >= hh-.00001 and t.y <= p.depth-hh+.00001, "Keep the table inside the room.")
+        assert(p.zones == nz and type(p.mics) == "table" and #p.mics == ni, "The layout does not match the design.")
+        for i, m in ipairs(p.mics) do
+            assert(inside(m) and number(m.radius, 0, 30) and type(m.attached)=="boolean" and type(m.follow)=="boolean" and turn(m.angle), "Invalid input position or pickup radius.")
+            assert(integer(m.area or 1, 1, 8), "Select an MXA coverage area from 1 to 8.")
+            assert(type(m.extra) == "table" and #m.extra == nz, "Invalid pickup zones.")
+            for z=1,nz do assert(type(m.extra[z]) == "boolean", "Invalid pickup zone.") end
+        end
+        assert(type(p.speakers) == "table" and #p.speakers >= 1 and #p.speakers <= 64, "Place between 1 and 64 speakers.")
+        for _, s in ipairs(p.speakers) do
+            assert(inside(s) and integer(s.zone, 1, nz), "Invalid speaker position or output zone.")
+        end
+        return p
+    end
+    local function restored(p)
+        assert(type(p) == "table" and type(p.mics) == "table" and integer(#p.mics, 1, 16) and integer(p.zones, 2, 8), "Invalid saved layout.")
+        validate(p, #p.mics, p.zones)
+        if #p.mics == inputs and p.zones == zones then return p end
+        local d = defaults(p.width, p.depth)
+        d.desk = p.desk
+        for i=1,math.min(inputs,#p.mics) do
+            local m = p.mics[i]
+            for z=p.zones+1,zones do m.extra[z] = false end
+            for z=p.zones,zones+1,-1 do m.extra[z] = nil end
+            d.mics[i] = m
+        end
+        local speakers = {}
+        for _, s in ipairs(p.speakers) do if s.zone <= zones then speakers[#speakers+1] = s end end
+        for z=p.zones+1,zones do if #speakers < 64 then speakers[#speakers+1] = d.speakers[z] end end
+        if #speakers > 0 then d.speakers = speakers end
+        return d
+    end
+    local function hardware()
+        local h = { sources = {}, ips = {}, outputs = {} }
+        for i=1,inputs do
+            h.sources[i] = { name = c["SourceName"..i].String, profile = c["Profile"..i].String, device = slotNumber(c["Device"..i].String) or 1 }
+            h.ips[i] = c["IP"..i].String
+        end
+        for z=1,zones do h.outputs[z] = { name = c["ZoneName"..z].String, automix = c["Remote"..z].Boolean } end
+        return h
+    end
+    local function validateHardware(h)
+        assert(type(h)=="table" and type(h.sources)=="table" and #h.sources==inputs and type(h.ips)=="table" and #h.ips==inputs and type(h.outputs)=="table" and #h.outputs==zones, "Invalid equipment list.")
+        local used, modes, feeds = {}, {}, {}
+        for i=1,inputs do
+            local s = h.sources[i]
+            assert(type(s)=="table" and roomText(s.name,256) and validProfile[s.profile]~=nil and integer(s.device,1,inputs) and roomText(h.ips[i],64), "Invalid source assignment.")
+            if s.profile~=OFF and s.profile~="Boundary" then
+                local n = s.device
+                local ip = assert(ipAddress(h.ips[n]), "Enter a valid control IP for MXA "..n..".")
+                assert(not used[ip] or used[ip]==n, "Each physical MXA needs its own control IP.")
+                used[ip], h.ips[n] = n, ip
+                local mode = s.profile==AUTO and "auto" or "lobe"
+                assert(not modes[n] or modes[n]==mode, "MXA "..n.." has conflicting coverage modes.")
+                modes[n] = mode
+                local id = n.."/"..s.profile
+                assert(not feeds[id], "Two inputs use the same MXA feed.")
+                feeds[id] = true
+            end
+        end
+        for _, z in ipairs(h.outputs) do assert(type(z)=="table" and roomText(z.name,256) and type(z.automix)=="boolean", "Invalid output zone.") end
+        return h
+    end
+    local function tableRectangle(p,m)
+        local dx,dy=p.desk.x-m.x,p.desk.y-m.y
+        local a,b=half(p.desk)
+        for step=1,m.angle/90 do dx,dy,a,b=dy,-dx,b,a end
+        local coords={dx-a,dy+b,dx+a,dy-b}
+        local probe={}
+        for k,id in ipairs(coordinateFields) do probe[id]={Value=coords[k]} end
+        return draftRect(probe)
+    end
+    -- A zone is local if any of its speakers is nearest to the pickup point/footprint,
+    -- inside the exclusion margin, or explicitly marked by the installer.
+    local function routes(p, h)
+        local covered, present = {}, {}
+        for _, s in ipairs(p.speakers) do present[s.zone] = true end
+        for i,m in ipairs(p.mics) do
+            local ds, nearest = {}, math.huge
+            for _, s in ipairs(p.speakers) do
+                local dx, dy = s.x-m.x, s.y-m.y
+                if m.follow and h.sources[i].profile==AUTO then
+                    local a,b = half(p.desk)
+                    dx,dy = math.max(0, math.abs(s.x-p.desk.x)-a), math.max(0, math.abs(s.y-p.desk.y)-b)
+                end
+                local d = dx*dx + dy*dy
+                ds[s.zone] = math.min(ds[s.zone] or math.huge,d)
+                nearest = math.min(nearest,d)
+            end
+            covered[i] = {}
+            for z=1,zones do
+                covered[i][z] = m.extra[z] or (ds[z] or math.huge) <= math.max(nearest,m.radius*m.radius) + 1e-7
+            end
+        end
+        return covered,present
+    end
+    local function active()
+        local h = hardware()
+        local saved = c.RoomLayoutData.String
+        local p = saved=="" and defaults(12,8) or restored(assert(json.decode(saved), "Invalid stored room layout."))
+        local cov = routes(p,h)
+        for i,m in ipairs(p.mics) do
+            for z=1,zones do
+                local value = c[cell("Covered",i,z)].Boolean
+                if saved=="" or value~=cov[i][z] then m.extra[z] = value end
+            end
+        end
+        return p,h
+    end
+    local function slot(n)
+        assert(integer(n,1,8),"Select a preset slot from 1 to 8.")
+        local raw=c["RoomPresetData"..n].String
+        if raw=="" then return nil end
+        local v=json.decode(raw)
+        assert(type(v)=="table" and roomText(v.name,64),"This preset could not be read.")
+        return v
+    end
+    local function state()
+        local p,h=active()
+        local names, parts, issues = {}, {encode(p),encode(h)}, {}
+        for n=1,8 do
+            local v=slot(n)
+            names[n]=v and v.name or ""
+            parts[#parts+1]=c["RoomPresetData"..n].String
+        end
+        for i,s in ipairs(h.sources) do
+            issues[i] = s.profile~=OFF and s.profile~="Boundary" and network.issue(s.device,s.profile) or ""
+        end
+        local sig=table.concat(parts,"\0")
+        if sig~=lastSignature then currentRevision,lastSignature=currentRevision+1,sig end
+        return {layout=p, hardware=h, presets=names, issues=issues, revision=currentRevision, slot=c.RoomSlot.Value}
+    end
+    local function draw(p,h)
+        if not (Crypto and Crypto.Base64Encode) then return end
+        local scale=math.min(526/p.width,257/p.depth)
+        local x0,y0=(590-p.width*scale)/2,(310+p.depth*scale)/2
+        local function x(v) return x0+v*scale end
+        local function y(v) return y0-v*scale end
+        local a,b=half(p.desk)
+        local svg={ '<svg xmlns="http://www.w3.org/2000/svg" width="590" height="310" viewBox="0 0 590 310"><rect width="590" height="310" fill="#152128"/><g font-family="sans-serif" font-size="11" fill="#ecf1ef">',
+            string.format('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" fill="#21313a" stroke="#8a9ca2"/>',x(0),y(p.depth),p.width*scale,p.depth*scale),
+            string.format('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="6" fill="#4d433a" stroke="#bcaa91"/>',x(p.desk.x-a),y(p.desk.y+b),2*a*scale,2*b*scale) }
+        for _,s in ipairs(p.speakers) do
+            svg[#svg+1]=string.format('<rect x="%.1f" y="%.1f" width="12" height="12" fill="#ffc575"/><text x="%.1f" y="%.1f">Z%d</text>',x(s.x)-6,y(s.y)-6,x(s.x)+9,y(s.y)+4,s.zone)
+        end
+        for i,m in ipairs(p.mics) do if h.sources[i].profile~=OFF then
+            svg[#svg+1]=string.format('<circle cx="%.1f" cy="%.1f" r="6" fill="#58d9b8"/><text x="%.1f" y="%.1f">M%d</text>',x(m.x),y(m.y),x(m.x)+8,y(m.y)-5,i)
+        end end
+        svg[#svg+1]="</g></svg>"
+        c.RoomMap.Legend='{"DrawChrome":false,"IconData":"'..Crypto.Base64Encode(table.concat(svg))..'"}'
+    end
+    local function showSlot()
+        local saved=slot(c.RoomSlot.Value)
+        c.RoomPresetName.String=saved and saved.name or ""
+        c.RoomRecall.IsDisabled=not saved
+    end
+    local function commit(p,h,writeHardware,slotNumberToSave,name)
+        validate(p,inputs,zones)
+        if writeHardware then validateHardware(h) end
+        for i,s in ipairs(h.sources) do
+            if s.profile==AUTO and p.mics[i].follow then
+                local rectangle,why=tableRectangle(p,p.mics[i])
+                assert(rectangle,"MXA "..s.device.." table footprint — "..why)
+            end
+        end
+        assert(not network.isWriting(),"Wait for the current MXA update to finish.")
+        local cov,present=routes(p,h)
+        local data=encode(p)
+        local preset=slotNumberToSave and encode({name=name,layout=p})
+        disarm()
+        for i,s in ipairs(h.sources) do
+            if writeHardware then
+                c["Profile"..i].String,c["SourceName"..i].String=s.profile,s.name
+                c["Device"..i].String,c["IP"..i].String="MXA "..s.device,h.ips[i]
+            end
+            for z=1,zones do
+                c[cell("Covered",i,z)].Boolean=cov[i][z]
+                c[cell("Send",i,z)].Boolean=present[z] and not cov[i][z] or false
+            end
+        end
+        if writeHardware then for z,o in ipairs(h.outputs) do
+            c["ZoneName"..z].String,c["Remote"..z].Boolean=o.name,o.automix
+        end end
+        c.RoomLayoutData.String=data
+        if preset then c["RoomPresetData"..slotNumberToSave].String=preset end
+        refresh()
+        draw(p,h)
+        showSlot()
+    end
+    local function command(req)
+        assert(type(req)=="table","Invalid request.")
+        local old=state()
+        if req.revision and req.revision~=old.revision then return 409,{error="The room changed. Reload the editor before applying this draft."} end
+        local p,h=old.layout,old.hardware
+        if req.action=="recall" then
+            local v=assert(slot(req.slot),"This preset slot is empty.")
+            p=restored(v.layout)
+            commit(p,h,false)
+            c.RoomSlot.Value=req.slot
+            c.RoomMessage.String="Recalled "..v.name..". Voice lift is muted."
+        elseif req.action=="apply" or req.action=="save" then
+            local save=req.action=="save"
+            if save then
+                assert(integer(req.slot,1,8) and roomText(req.name,64) and req.name:find("%S"),"Enter a preset name (1–64 bytes) and select a slot.")
+            end
+            p,h=req.layout or p,req.hardware or h
+            commit(p,h,req.hardware~=nil,save and req.slot,req.name)
+            if save then c.RoomSlot.Value=req.slot end
+            c.RoomMessage.String=save and ("Saved "..req.name..". Voice lift is muted.") or "Layout applied. Voice lift is muted."
+        else error("Unknown room command.",0) end
+        showSlot()
+        return 200,state()
+    end
+    local function message(err) return tostring(err):gsub("^.-:%d+: ","") end
+    local function native(req)
+        local ok,err=pcall(command,req)
+        if not ok then c.RoomMessage.String=message(err) end
+    end
+    c.RoomSlot.EventHandler=showSlot
+    c.RoomSave.EventHandler=function() native({action="save",slot=c.RoomSlot.Value,name=c.RoomPresetName.String}) end
+    c.RoomRecall.EventHandler=function() native({action="recall",slot=c.RoomSlot.Value}) end
+    c.TableDraft.EventHandler=function()
+        local ok,err=pcall(function()
+            assert(not c.Xmin.IsDisabled,"Read a dynamic area on the selected MXA first.")
+            assert(c.RoomLayoutData.String~="","Apply a room layout first.")
+            local p,h=active()
+            local n=slotNumber(c.ActiveMXA.String)
+            local m
+            for i,s in ipairs(h.sources) do if s.profile==AUTO and s.device==n and p.mics[i].follow then m=p.mics[i] end end
+            assert(m,"Enable Use table footprint for this Automix input in the room editor.")
+            assert(c.AreaIndex.Value==(m.area or 1),"Select and read coverage area "..(m.area or 1).." for this preset.")
+            local r,reason=tableRectangle(p,m)
+            assert(r,reason)
+            for k,id in ipairs(coordinateFields) do c[id].Value=r[k]/100 end
+            c.Xmin.EventHandler()
+            c.NetState.String="Table bounds loaded. Click Apply rectangle to write this area."
+        end)
+        if not ok then c.NetState.String=message(err) end
+    end
+    local initialOk,initialErr=pcall(function() draw(active()); showSlot() end)
+    c.RoomMessage.String=initialOk and "Open the room editor to position the equipment or recall a saved layout." or message(initialErr)
+    local clients, server, token = {}, nil, nil
+    local function stopServer()
+        if server then pcall(function() server:Close() end) end
+        server, token = nil, nil
+        for s in pairs(clients) do clients[s]=nil; pcall(function() s:Disconnect() end) end
+        c.RoomServer.Boolean,c.RoomPort.IsDisabled=false,false
+        c.RoomURL.String,c.RoomServer.Legend="","Start room editor"
+    end
+    local reason = { [200]="OK",[400]="Bad Request",[403]="Forbidden",[404]="Not Found",[409]="Conflict",[413]="Payload Too Large" }
+    local function respond(s,code,ctype,body)
+        s:Write("HTTP/1.1 "..code.." "..reason[code].."\r\nContent-Type: "..ctype.."\r\nContent-Length: "..#body..
+            "\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nConnection: keep-alive\r\n\r\n"..body)
+    end
+    local function serve(s,verb,path,headers,body)
+        if verb=="GET" and path=="/" then
+            local page=html:gsub('data%-core="false"','data-core="true"',1)
+            return respond(s,200,"text/html; charset=utf-8",page)
+        end
+        if headers.authorization~="Bearer "..token then return respond(s,403,"application/json",'{"error":"Open the address shown in the plugin."}') end
+        local ok,code,result=pcall(function()
+            if verb=="GET" and path=="/state" then return 200,state() end
+            if verb=="POST" and path=="/edit" then
+                assert((headers["content-type"] or ""):lower():match("^application/json"),"Use a JSON request.")
+                local req=assert(json.decode(body),"Invalid JSON.")
+                assert(type(req)=="table" and integer(req.revision,1,1e12),"Missing room revision.")
+                if req.action~="recall" then assert(type(req.layout)=="table" and type(req.hardware)=="table","Missing room layout or equipment.") end
+                return command(req)
+            end
+            return 404,{error="Unknown room endpoint."}
+        end)
+        if not ok then result,code={error=message(code)},400 end
+        respond(s,code,"application/json; charset=utf-8",encode(result))
+    end
+    local function incoming(s)
+        local count=0
+        for _ in pairs(clients) do count=count+1 end
+        if count>=16 then s:Disconnect(); return end
+        clients[s]=""
+        s.ReadTimeout,s.WriteTimeout=20,10
+        s.EventHandler=function(sock,event)
+            if event~=TcpSocket.Events.Data then
+                if event==TcpSocket.Events.Closed or event==TcpSocket.Events.Error or event==TcpSocket.Events.Timeout then
+                    clients[sock]=nil
+                    pcall(function() sock:Disconnect() end)
+                end
+                return
+            end
+            if not clients[sock] then return end
+            local function reject()
+                clients[sock]=nil
+                sock:Disconnect()
+            end
+            if sock.BufferLength+#clients[sock]>73728 then reject(); return end
+            local raw=clients[sock]..(sock:Read(sock.BufferLength) or "")
+            while true do
+                local split=raw:find("\r\n\r\n",1,true)
+                if not split then if #raw>8192 then reject(); return end; break end
+                if split>8192 then reject(); return end
+                local line,rest=raw:sub(1,split-1):match("^([^\r\n]+)(.*)$")
+                local verb,path
+                if line then verb,path=line:match("^(%u+) (/[^ ]*) HTTP/1%.[01]$") end
+                if not verb then reject(); return end
+                local headers={}
+                for k,v in rest:gmatch("\r\n([%w-]+):[ \t]*([^\r\n]*)") do
+                    k=k:lower()
+                    if headers[k] then reject(); return end
+                    headers[k]=v
+                end
+                local size=tonumber(headers["content-length"] or "0")
+                if headers["transfer-encoding"] or not integer(size,0,65536) then reject(); return end
+                local last=split+3+size
+                if #raw<last then break end
+                serve(sock,verb,path,headers,raw:sub(split+4,last))
+                raw=raw:sub(last+1)
+            end
+            clients[sock]=raw
+        end
+    end
+    local url=""
+    c.RoomURL.EventHandler=function() c.RoomURL.String=server and url or "" end
+    c.RoomServer.EventHandler=function()
+        if not c.RoomServer.Boolean then stopServer(); return end
+        local ok,err=pcall(function()
+            token=(Crypto.GetRandomBytes(16):gsub(".",function(b) return string.format("%02x",b:byte()) end))
+            local addr="127.0.0.1"
+            for _,nic in ipairs(Network.Interfaces()) do
+                if ipAddress(nic.Address or "") and not nic.Address:match("^127%.") then
+                    if addr=="127.0.0.1" or nic.Interface=="LAN A" then addr=nic.Address end
+                end
+            end
+            server=TcpSocketServer.New()
+            server.EventHandler=incoming
+            server:Listen(c.RoomPort.Value)
+            url="http://"..addr..":"..math.floor(c.RoomPort.Value).."/#"..token
+            c.RoomServer.Legend,c.RoomPort.IsDisabled,c.RoomURL.String="Stop room editor",true,url
+            c.RoomMessage.String="Copy the editor address into a browser on the control network."
+        end)
+        if not ok then stopServer(); c.RoomMessage.String="Could not start the room editor. Check the TCP port. "..message(err) end
+    end
+    stopServer()
+    return function()
+        local targets={}
+        if c.RoomLayoutData.String~="" then
+            local ok,p=pcall(function() return restored(assert(json.decode(c.RoomLayoutData.String))) end)
+            for i,s in ipairs(hardware().sources) do
+                if s.profile==AUTO and (not ok or p.mics[i].follow) then
+                    local r=ok and tableRectangle(p,p.mics[i])
+                    targets[s.device]={area=ok and (p.mics[i].area or 1) or 0, value=r and encodeRect(r) or ""}
+                end
+            end
+        end
+        network.setTableTargets(targets)
+    end
+end
+
+if Controls then
+    local c = Controls
+    local inputs, zones = counts(Properties)
+    local inputDSP, outputDSP, paths
+    local network, devices, syncTableTargets
+
+    local function control(name)
+        return assert(LiftMatrix[name], "Missing matrix control (" .. name .. ")")
+    end
+    local function dspPair(prefix)
+        return { gain = control(prefix .. ".gain"), mute = control(prefix .. ".mute") }
+    end
+    local function bind()
+        local ins, outs, routes = {}, {}, {}
+        for z = 1, zones do outs[z] = dspPair("output." .. z) end
+        for i = 1, inputs do
+            ins[i], routes[i] = dspPair("input." .. i), {}
+            for z = 1, zones do routes[i][z] = dspPair("input." .. i .. ".output." .. z) end
+        end
+        inputDSP, outputDSP, paths = ins, outs, routes
+    end
+    local function mute(pair, state)
+        if pair.mute.Boolean ~= state then pair.mute.Boolean = state end
+    end
+    local function gain(pair, target)
+        if math.abs(pair.gain.Value - target) > 0.01 then
+            pair.gain.RampTime = pair.mute.Boolean and 0 or 0.12
+            pair.gain.Value = target
+        end
+    end
+    local function sync()
+        if not paths then bind() end
+        local plan, prepared, selected = {}, {}, {}
+        local total, audible, mapped = 0, 0, 0
+        for z = 1, zones do
+            prepared[z] = 0
+            selected[z] = c.Scope.String == ALL or c.Scope.String == "Z" .. z
+            local name = c["ZoneName" .. z].String
+            c["Heading" .. z].String = "Z" .. z .. (name ~= "" and " · " .. name or "")
+        end
+        for i = 1, inputs do
+            local profile, hasOrigin = c["Profile" .. i].String, false
+            for z = 1, zones do hasOrigin = hasOrigin or c[cell("Covered", i, z)].Boolean end
+            local issue
+            if validProfile[profile] and profile ~= "Boundary" then issue = network.issue(slotNumber(c["Device" .. i].String), profile) end
+            if hasOrigin and validProfile[profile] and not issue then mapped = mapped + 1 end
+            c["RowTitle" .. i].String = string.format("%02d  %s", i, c["SourceName" .. i].String)
+            plan[i] = {}
+            for z = 1, zones do
+                local blocked
+                if not validProfile[profile] then blocked = OFF
+                elseif issue then blocked = issue
+                elseif not hasOrigin then blocked = "Unmapped"
+                elseif c[cell("Covered", i, z)].Boolean then blocked = "Pickup zone"
+                elseif profile == AUTO and not c["Remote" .. z].Boolean then blocked = "Automix off" end
+                local send, level = c[cell("Send", i, z)], c[cell("Level", i, z)]
+                local enabled = not blocked and send.Boolean
+                send.Legend = blocked or (enabled and "Send" or "Muted")
+                send.IsDisabled, level.IsDisabled = blocked ~= nil, not enabled
+                plan[i][z] = enabled
+                if enabled then
+                    prepared[z], total = prepared[z] + 1, total + 1
+                    if selected[z] then audible = audible + 1 end
+                end
+            end
+        end
+        if audible == 0 or network.isWriting() then c.Master.Boolean = false end
+        -- Close all obsolete paths before opening any new path, including during source remapping.
+        for z = 1, zones do
+            if not (c.Master.Boolean and selected[z] and prepared[z] > 0) then mute(outputDSP[z], true) end
+            c["RouteCount" .. z].String = tostring(prepared[z])
+        end
+        for i = 1, inputs do
+            for z = 1, zones do
+                if not plan[i][z] then mute(paths[i][z], true) end
+            end
+        end
+        for i = 1, inputs do
+            local used = false
+            for z = 1, zones do
+                if plan[i][z] then
+                    gain(paths[i][z], c[cell("Level", i, z)].Value)
+                    mute(paths[i][z], false)
+                    used = true
+                end
+            end
+            gain(inputDSP[i], c["InputTrim" .. i].Value)
+            mute(inputDSP[i], not used)
+        end
+        for z = 1, zones do
+            gain(outputDSP[z], c["OutputTrim" .. z].Value)
+            if c.Master.Boolean and selected[z] and prepared[z] > 0 then mute(outputDSP[z], false) end
+        end
+        c.Master.Legend = c.Master.Boolean and "Mute voice lift" or "Enable voice lift"
+        c.Status.String = string.format("%s   ·   Mapped sources  %d   ·   Ready sends  %d   ·   Active sends  %d",
+            c.Master.Boolean and "Voice lift on" or "Voice lift muted", mapped, total, c.Master.Boolean and audible or 0)
+        for n = 1, inputs do
+            if devices[n] and network.issue(n) then
+                c.Status.String = c.Status.String .. "   ·   MXA " .. n .. " — " .. network.issue(n)
+                break
+            end
+        end
+    end
+
+    local function update()
+        local ok, err = pcall(sync)
+        if not ok then
+            c.Master.Boolean, c.Master.Legend = false, "Enable voice lift"
+            for z = 1, zones do pcall(function() control("output." .. z .. ".mute").Boolean = true end) end
+            for i = 1, inputs do pcall(function() control("input." .. i .. ".mute").Boolean = true end) end
+            paths = nil
+            c.Status.String = "Matrix setup failed. " .. tostring(err)
+        end
+    end
+    local function disarm()
+        c.Master.Boolean = false
+        update()
+    end
+    network = coverageEditor(c, inputs, disarm, update)
+    local function changeMap(preferred)
+        c.Master.Boolean = false
+        devices = collectDevices(c, inputs)
+        network.setDevices(devices, preferred)
+        if syncTableTargets then syncTableTargets() end
+        update()
+    end
+    c.Address.EventHandler = function()
+        local n = slotNumber(c.ActiveMXA.String)
+        if n and devices[n] then
+            c["IP" .. n].String = c.Address.String
+            changeMap(n)
+        end
+    end
+    local scopes = { ALL }
+    for z = 1, zones do
+        scopes[#scopes + 1] = "Z" .. z
+        c["Remote" .. z].EventHandler = disarm
+        c["ZoneName" .. z].EventHandler = update
+        c["OutputTrim" .. z].EventHandler = update
+    end
+    c.Scope.Choices = scopes
+    local scopeValid = false
+    for _, scope in ipairs(scopes) do if c.Scope.String == scope then scopeValid = true end end
+    if not scopeValid then c.Scope.String = ALL end
+    local slots = {}
+    for n = 1, inputs do slots[n] = "MXA " .. n end
+    for i = 1, inputs do
+        c["Profile" .. i].Choices = profiles
+        c["Device" .. i].Choices = slots
+        local function changeSource() changeMap(slotNumber(c["Device" .. i].String)) end
+        c["Profile" .. i].EventHandler, c["Device" .. i].EventHandler = changeSource, changeSource
+        c["IP" .. i].EventHandler = function() changeMap(i) end
+        c["InputTrim" .. i].EventHandler = update
+        c["SourceName" .. i].EventHandler = update
+        for z = 1, zones do
+            c[cell("Covered", i, z)].EventHandler = disarm
+            c[cell("Send", i, z)].EventHandler = update
+            c[cell("Level", i, z)].EventHandler = update
+        end
+    end
+    c.Scope.EventHandler = function()
+        if c.Scope.String == "Todas as zonas" then c.Scope.String = ALL end
+        update()
+    end
+    c.Master.EventHandler = update
+    changeMap()
+    syncTableTargets = roomPlanner(c, inputs, zones, disarm, changeMap, network, ROOM_HTML)
+    syncTableTargets()
+    update()
+end

@@ -1,0 +1,1585 @@
+<!doctype html>
+<html lang="en" data-core="false">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <link rel="icon" href="data:," />
+    <title>Room planner · Voice Lift by Zone</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #111b21;
+        --panel: #18262e;
+        --field: #20323a;
+        --line: #354951;
+        --text: #edf4f2;
+        --muted: #b1c2c2;
+        --mint: #60debd;
+        --gold: #ffc77b;
+        font:
+          15px/1.4 'Inter',
+          'Helvetica Neue',
+          Arial,
+          sans-serif;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        color: var(--text);
+        background: var(--bg);
+      }
+      button,
+      input,
+      select {
+        font: inherit;
+      }
+      button,
+      select,
+      input {
+        color: var(--text);
+        background: var(--field);
+        border: 1px solid #47616a;
+        border-radius: 5px;
+      }
+      button,
+      select {
+        cursor: pointer;
+      }
+      button {
+        padding: 7px 13px;
+        font-weight: 600;
+      }
+      button:hover:not(:disabled),
+      select:hover {
+        border-color: var(--mint);
+      }
+      button:disabled {
+        opacity: 0.4;
+        cursor: default;
+      }
+      input,
+      select {
+        min-width: 0;
+        padding: 6px 8px;
+      }
+      button:focus-visible,
+      input:focus-visible,
+      select:focus-visible,
+      summary:focus-visible,
+      #floor:focus-visible {
+        outline: 2px solid var(--mint);
+        outline-offset: 2px;
+      }
+      header,
+      .tools,
+      main,
+      footer {
+        max-width: 1600px;
+        margin: auto;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 15px;
+        padding: 19px 26px 16px;
+      }
+      .logo {
+        width: 44px;
+        height: 44px;
+        background: var(--mint);
+        border-radius: 8px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
+        color: #10242a;
+      }
+      .logo i {
+        width: 3px;
+        border-radius: 4px;
+        background: currentColor;
+      }
+      .logo i:nth-child(1),
+      .logo i:nth-child(5) {
+        height: 10px;
+      }
+      .logo i:nth-child(2) {
+        height: 22px;
+      }
+      .logo i:nth-child(3) {
+        height: 29px;
+      }
+      .logo i:nth-child(4) {
+        height: 17px;
+      }
+      h1,
+      h2,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font-size: clamp(23px, 2.2vw, 35px);
+        line-height: 1.05;
+        letter-spacing: -0.035em;
+      }
+      header p {
+        color: var(--muted);
+        margin-top: 4px;
+      }
+      .mode {
+        margin-left: auto;
+        color: var(--muted);
+        font-size: 13px;
+        display: flex;
+        align-items: center;
+        gap: 7px;
+      }
+      .mode:before {
+        content: '';
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--gold);
+      }
+      .mode.live:before {
+        background: var(--mint);
+      }
+      .band {
+        border-block: 1px solid var(--line);
+        background: #1c2c34;
+      }
+      .tools {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        flex-wrap: wrap;
+        padding: 10px 26px;
+      }
+      .tools label {
+        font-weight: 600;
+        margin-right: 2px;
+      }
+      .tools select {
+        min-width: 164px;
+      }
+      .tools button {
+        min-height: 34px;
+      }
+      .push {
+        margin-left: auto;
+      }
+      .textbtn {
+        background: transparent;
+        border-color: var(--line);
+        font-size: 13px;
+      }
+      .primary {
+        color: #092a24;
+        background: var(--mint);
+        border-color: var(--mint);
+      }
+      .primary:hover:not(:disabled) {
+        background: #8ee8d0;
+      }
+      main {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(300px, 31%);
+        gap: 14px;
+        padding: 15px 26px 0;
+        align-items: start;
+      }
+      .frame {
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        background: var(--panel);
+        overflow: hidden;
+      }
+      .canvasHead {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+        padding: 15px 17px 3px;
+      }
+      h2 {
+        font-size: 20px;
+        line-height: 1.2;
+        letter-spacing: -0.025em;
+      }
+      .canvasHead h2 {
+        margin-right: auto;
+      }
+      .canvasHead button {
+        font-size: 12px;
+        padding: 6px 9px;
+        background: transparent;
+      }
+      .planWrap {
+        padding: 0 10px;
+      }
+      #floor {
+        width: 100%;
+        height: auto;
+        display: block;
+        touch-action: none;
+        user-select: none;
+      }
+      #floor [data-kind] {
+        cursor: grab;
+      }
+      #floor.dragging,
+      #floor.dragging [data-kind] {
+        cursor: grabbing;
+      }
+      .legend {
+        display: flex;
+        gap: 14px;
+        align-items: center;
+        flex-wrap: wrap;
+        font-size: 12px;
+        color: var(--muted);
+        padding: 12px 16px;
+        border-top: 1px solid var(--line);
+      }
+      .key {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .dot,
+      .diamond,
+      .square,
+      .ring {
+        width: 12px;
+        height: 12px;
+        display: inline-block;
+      }
+      .dot {
+        background: var(--mint);
+        border-radius: 50%;
+      }
+      .diamond {
+        transform: rotate(45deg);
+        background: var(--mint);
+        width: 10px;
+        height: 10px;
+      }
+      .square {
+        border: 2px solid var(--gold);
+      }
+      .ring {
+        border: 1.5px dashed var(--mint);
+        border-radius: 50%;
+      }
+      .hint {
+        margin-left: auto;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .rail {
+        min-width: 0;
+        display: grid;
+        gap: 10px;
+      }
+      .inspect,
+      .routing {
+        padding: 14px;
+      }
+      .applyrow {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .applyrow button {
+        min-height: 36px;
+        flex: 1;
+      }
+      .sub {
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .inspect h2,
+      .routing h2 {
+        margin-bottom: 9px;
+      }
+      .pick {
+        width: 100%;
+        font-weight: 650;
+        margin: 0 0 10px;
+      }
+      .field {
+        display: grid;
+        grid-template-columns: 44% 1fr;
+        align-items: center;
+        gap: 8px;
+        margin: 6px 0;
+        font-size: 13px;
+      }
+      .field input,
+      .field select {
+        width: 100%;
+        font-size: 13px;
+      }
+      .pair {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 9px;
+      }
+      .pair .field {
+        grid-template-columns: auto minmax(40px, 1fr);
+      }
+      input[type='checkbox'] {
+        width: 16px;
+        height: 16px;
+        accent-color: var(--mint);
+        vertical-align: middle;
+        margin: 0;
+      }
+      .check {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 13px;
+        margin: 8px 0;
+      }
+      details {
+        font-size: 13px;
+        color: var(--muted);
+        margin-top: 7px;
+      }
+      summary {
+        cursor: pointer;
+      }
+      .checks {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      .matrixWrap {
+        overflow: auto;
+        max-height: 250px;
+      }
+      table {
+        border-collapse: separate;
+        border-spacing: 3px;
+        width: 100%;
+        font-variant-numeric: tabular-nums;
+        font-size: 12px;
+      }
+      th,
+      td {
+        text-align: center;
+        padding: 3px 4px;
+      }
+      th {
+        font-weight: 600;
+        color: var(--muted);
+      }
+      th:first-child {
+        text-align: left;
+        white-space: nowrap;
+      }
+      td {
+        border-radius: 3px;
+        background: #273740;
+        font-weight: 700;
+      }
+      .send {
+        background: #205147;
+        color: #92efd6;
+      }
+      .block {
+        color: #ffd59a;
+        background: #503f2d;
+      }
+      .silent {
+        color: #b0bbbd;
+        background: #2b353b;
+      }
+      .rlegend {
+        font-size: 11px;
+        color: var(--muted);
+        margin-top: 6px;
+      }
+      .rlegend b {
+        margin-right: 2px;
+      }
+      .okText {
+        color: var(--mint);
+      }
+      .goldText {
+        color: var(--gold);
+      }
+      footer {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px;
+        padding: 13px 26px 20px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      #status {
+        margin-right: auto;
+      }
+      #status.err {
+        color: var(--gold);
+      }
+      dialog {
+        background: var(--panel);
+        color: var(--text);
+        border: 1px solid #57747c;
+        border-radius: 8px;
+        padding: 19px;
+        width: min(365px, 92vw);
+      }
+      dialog::backdrop {
+        background: #081016bb;
+      }
+      dialog h2,
+      dialog p {
+        margin-bottom: 12px;
+      }
+      dialog .field {
+        grid-template-columns: 30% 1fr;
+      }
+      .actions {
+        display: flex;
+        justify-content: flex-end;
+        gap: 7px;
+        margin-top: 15px;
+      }
+      @media (min-width: 1600px) {
+        .planWrap {
+          max-width: 1050px;
+          margin: auto;
+        }
+      }
+      @media (max-width: 900px) {
+        main {
+          grid-template-columns: minmax(0, 1fr) 300px;
+          padding-inline: 12px;
+          gap: 9px;
+        }
+        .hint {
+          margin-left: 0;
+        }
+      }
+      @media (max-width: 720px) {
+        header {
+          padding: 13px 12px;
+        }
+        .tools {
+          padding: 8px 12px;
+          gap: 6px;
+        }
+        .tools select {
+          min-width: 100px;
+          max-width: 150px;
+        }
+        .push {
+          margin-left: 0;
+        }
+        .tools button {
+          font-size: 12px;
+        }
+        .mode {
+          font-size: 11px;
+        }
+        main {
+          grid-template-columns: 1fr;
+          padding-top: 10px;
+        }
+        .canvasHead {
+          padding: 10px;
+        }
+        .planWrap {
+          padding: 0 2px;
+        }
+        .legend {
+          gap: 8px;
+          padding: 8px;
+          font-size: 11px;
+        }
+        .hint {
+          width: 100%;
+        }
+        .rail {
+          grid-template-columns: 1fr;
+        }
+        .applyrow {
+          order: 0;
+        }
+        footer {
+          padding: 12px;
+        }
+        .logo {
+          width: 36px;
+          height: 36px;
+        }
+        h2 {
+          font-size: 18px;
+        }
+      }
+      @media (max-width: 720px) {
+        #floor text {
+          font-size: 17px;
+        }
+        #floor g[data-kind] text {
+          font-size: 20px;
+        }
+        #floor g[data-kind] circle[fill='transparent'] {
+          r: 24px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="logo" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+      <div>
+        <h1>Voice Lift by Zone</h1>
+        <p>Room planner</p>
+      </div>
+      <span class="mode" id="mode">Offline preview</span>
+    </header>
+    <div class="band">
+      <div class="tools">
+        <label for="presets">Preset</label
+        ><select id="presets"></select
+        ><button id="recall">Recall</button><button id="save">Save preset</button
+        ><button class="push textbtn" id="dims" title="Edit room dimensions">Room dimensions</button>
+      </div>
+    </div>
+    <main>
+      <section class="frame">
+        <div class="canvasHead">
+          <h2>Room layout</h2>
+          <button id="addMic">+ Microphone</button><button id="addSp">+ Speaker</button>
+        </div>
+        <div class="planWrap">
+          <svg
+            id="floor"
+            viewBox="0 0 840 530"
+            tabindex="0"
+            aria-label="Room plan. Select and drag an object, or move it with the arrow keys."
+          ></svg>
+        </div>
+        <div class="legend">
+          <span class="key"><i class="dot"></i>Boundary mic</span
+          ><span class="key"><i class="diamond"></i>MXA925</span
+          ><span class="key"><i class="square"></i>Speaker</span
+          ><span class="key"><i class="ring"></i>Pickup limit</span
+          ><span class="hint">Drag objects to position them.</span>
+        </div>
+      </section>
+      <aside class="rail">
+        <div class="applyrow"><button id="apply" class="primary">Apply layout</button></div>
+        <section class="frame inspect">
+          <h2>Inspector</h2>
+          <select id="pick" class="pick" aria-label="Selected object"></select>
+          <div id="fields"></div>
+        </section>
+        <section class="frame routing">
+          <h2>Routing preview</h2>
+          <div class="matrixWrap">
+            <table id="routes" aria-label="Predicted sends by input and speaker zone"></table>
+          </div>
+          <p class="rlegend">
+            <b class="okText">✓</b> Send &nbsp; <b class="goldText">×</b> Pickup zone &nbsp; <b>–</b> Inactive
+          </p>
+        </section>
+      </aside>
+    </main>
+    <footer>
+      <span id="status" role="status" aria-live="polite">Loading room…</span
+      ><span>Developed by Aron Scolaro - aronscolaro.com</span>
+    </footer>
+    <dialog id="dialog">
+      <form id="presetForm">
+        <h2>Save room preset</h2>
+        <p class="sub">
+          Save this layout and prepare its routing. Equipment assignments are shared across presets.
+        </p>
+        <label class="field">Slot<select id="saveSlot"></select></label
+        ><label class="field">Name<input id="saveName" maxlength="64" required /></label>
+        <p class="sub" id="saveNote"></p>
+        <div class="actions">
+          <button type="button" id="cancel">Cancel</button><button class="primary">Save and apply</button>
+        </div>
+      </form>
+    </dialog>
+    <script>
+      'use strict'
+      const $ = (id) => document.getElementById(id),
+        floor = $('floor'),
+        live = document.documentElement.dataset.core === 'true'
+      const token = location.hash.slice(1),
+        storageKey = 'aron.voiceLift.room.v1'
+      const AUTO = 'MXA925 / Automix',
+        OFF = 'Unused',
+        profiles = [OFF, 'Boundary', AUTO, ...Array.from({ length: 8 }, (_, i) => 'MXA925 / L' + (i + 1))]
+      const copy = (o) => JSON.parse(JSON.stringify(o)),
+        clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v)),
+        fmt = (n) => Number(n.toFixed(2)).toString()
+      const escapeHTML = (t) =>
+        String(t).replace(
+          /[&<>"']/g,
+          (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]
+        )
+      let base,
+        p,
+        h,
+        offline,
+        storageUsable = true,
+        selected = { kind: 'mic', i: 0 },
+        busy = false,
+        drag = null,
+        frame = null
+      function status(s, bad = false) {
+        $('status').textContent = s
+        $('status').classList.toggle('err', bad)
+      }
+      function half(t) {
+        return t.angle % 180 === 0 ? [t.w / 2, t.h / 2] : [t.h / 2, t.w / 2]
+      }
+      function demo() {
+        const positions = [
+          [4.15, 4.18],
+          [7.35, 3.72],
+          [6.1, 5.55],
+          [4.6, 3.5],
+          [7, 4.4],
+          [6, 4]
+        ]
+        const layout = {
+          v: 1,
+          width: 12,
+          depth: 8,
+          zones: 4,
+          desk: { x: 5.8, y: 3.95, w: 5.3, h: 2.05, angle: 0 },
+          mics: positions.map(([x, y], i) => ({
+            x,
+            y,
+            attached: i < 2,
+            follow: i === 2,
+            angle: 0,
+            radius: i === 2 ? 0.7 : 1.35,
+            extra: [false, false, false, false]
+          })),
+          speakers: [
+            [1.1, 6.7],
+            [10.8, 6.8],
+            [1.1, 1.25],
+            [10.8, 1.25]
+          ].map(([x, y], i) => ({ x, y, zone: i + 1 }))
+        }
+        const hardware = {
+          sources: ['Boundary mic 1', 'Boundary mic 2', 'Ceiling array', 'Mic 4', 'Mic 5', 'Mic 6'].map(
+            (name, i) => ({ name, profile: i < 2 ? 'Boundary' : i === 2 ? AUTO : OFF, device: 1 })
+          ),
+          ips: ['192.0.2.21', '', '', '', '', ''],
+          outputs: ['Front left', 'Front right', 'Rear left', 'Rear right'].map((name) => ({ name, automix: true }))
+        }
+        const second = copy(layout)
+        const dx = -2,
+          dy = 0.35
+        second.desk.x += dx
+        second.desk.y += dy
+        second.desk.angle = 90
+        for (const m of second.mics.filter((m) => m.attached)) {
+          const a = m.x - layout.desk.x,
+            b = m.y - layout.desk.y
+          m.x = second.desk.x - b
+          m.y = second.desk.y + a
+        }
+        return {
+          layout,
+          hardware,
+          revision: 1,
+          slot: 1,
+          slots: [
+            { name: 'Boardroom', layout: copy(layout) },
+            { name: 'Presentation', layout: second },
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ]
+        }
+      }
+      function offlineState() {
+        return {
+          layout: copy(offline.layout),
+          hardware: copy(offline.hardware),
+          revision: offline.revision,
+          slot: offline.slot,
+          presets: offline.slots.map((s) => s?.name || ''),
+          issues: []
+        }
+      }
+      function readOffline() {
+        if (storageUsable)
+          try {
+            const saved = JSON.parse(localStorage.getItem(storageKey))
+            if (saved?.layout?.v === 1 && saved.slots?.length === 8) return saved
+          } catch (e) {
+            storageUsable = false
+          }
+        return offline || demo()
+      }
+      async function request(path, data) {
+        const options = { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' }
+        if (data) {
+          options.method = 'POST'
+          options.headers['Content-Type'] = 'application/json'
+          options.body = JSON.stringify(data)
+        }
+        const res = await fetch(path, options)
+        const result = await res.json()
+        if (!res.ok) throw Error(result.error || 'Could not contact the room editor.')
+        return result
+      }
+      function option(v, t) {
+        const o = document.createElement('option')
+        o.value = v
+        o.textContent = t
+        return o
+      }
+      function loadState(state) {
+        base = state
+        p = copy(state.layout)
+        h = copy(state.hardware)
+        const pick = $('presets')
+        pick.replaceChildren(...state.presets.map((s, i) => option(i + 1, i + 1 + ' · ' + (s || 'Empty slot'))))
+        pick.value = state.slot || 1
+        if (
+          (selected.kind === 'mic' && (!h.sources[selected.i] || h.sources[selected.i].profile === OFF)) ||
+          (selected.kind === 'speaker' && !p.speakers[selected.i])
+        )
+          selected = { kind: 'table', i: 0 }
+        render()
+      }
+      function current() {
+        return selected.kind === 'table'
+          ? p.desk
+          : selected.kind === 'mic'
+            ? p.mics[selected.i]
+            : selected.kind === 'speaker'
+              ? p.speakers[selected.i]
+              : null
+      }
+      function micLabel(i) {
+        const s = h.sources[i]
+        return 'M' + (i + 1) + ' · ' + (s.name || s.profile)
+      }
+      function choose(kind, i = 0) {
+        selected = { kind, i }
+        render()
+      }
+      function geometry() {
+        const scale = Math.min(752 / p.width, 444 / p.depth)
+        return { scale, left: (840 - p.width * scale) / 2 + 9, bottom: (500 + p.depth * scale) / 2 + 7 }
+      }
+      function tableBounds() {
+        const [a, b] = half(p.desk)
+        return [p.desk.x - a, p.desk.y - b, p.desk.x + a, p.desk.y + b]
+      }
+      function rules(i) {
+        const m = p.mics[i],
+          s = h.sources[i],
+          ds = Array(h.outputs.length).fill(Infinity),
+          present = ds.map(() => false)
+        const [x0, y0, x1, y1] = tableBounds()
+        for (const sp of p.speakers) {
+          let dx = sp.x - m.x,
+            dy = sp.y - m.y
+          if (m.follow && s.profile === AUTO) {
+            dx = Math.max(x0 - sp.x, sp.x - x1, 0)
+            dy = Math.max(y0 - sp.y, sp.y - y1, 0)
+          }
+          const z = sp.zone - 1
+          ds[z] = Math.min(ds[z], dx * dx + dy * dy)
+          present[z] = true
+        }
+        const cutoff = Math.max(Math.min(...ds), m.radius * m.radius) + 1e-7
+        return ds.map((distance, z) =>
+          !present[z]
+            ? 'inactive'
+            : m.extra[z] || distance <= cutoff
+              ? 'blocked'
+              : s.profile === OFF || (s.profile === AUTO && !h.outputs[z].automix)
+                ? 'inactive'
+                : 'send'
+        )
+      }
+      function hardwareError() {
+        const ips = new Map(),
+          modes = new Map(),
+          feeds = new Set()
+        for (const [i, s] of h.sources.entries()) {
+          if (s.profile === OFF || s.profile === 'Boundary') continue
+          const raw = h.ips[s.device - 1].trim(),
+            octets = raw.split('.').map(Number)
+          if (
+            !/^\d{1,3}(\.\d{1,3}){3}$/.test(raw) ||
+            octets.some((n) => n > 255) ||
+            octets[0] < 1 ||
+            octets[0] > 223
+          )
+            return 'Enter a valid control IP for MXA ' + s.device + '.'
+          const ip = octets.join('.')
+          if (ips.has(ip) && ips.get(ip) !== s.device) return 'Each physical MXA needs its own control IP.'
+          ips.set(ip, s.device)
+          const mode = s.profile === AUTO ? 'auto' : 'lobe'
+          if (modes.has(s.device) && modes.get(s.device) !== mode)
+            return 'MXA ' + s.device + ' has conflicting coverage modes.'
+          modes.set(s.device, mode)
+          const feed = s.device + '/' + s.profile
+          if (feeds.has(feed)) return 'Two inputs use the same MXA feed.'
+          feeds.add(feed)
+          const m = p.mics[i]
+          if (s.profile === AUTO && m.follow) {
+            let dx = p.desk.x - m.x,
+              dy = p.desk.y - m.y,
+              [a, b] = half(p.desk)
+            for (let n = 0; n < m.angle / 90; n++) {
+              ;[dx, dy] = [dy, -dx]
+              ;[a, b] = [b, a]
+            }
+            const [x1, y2, x2, y1] = [dx - a, dy + b, dx + a, dy - b].map((v) => Math.floor(v * 100 + 0.5))
+            if (
+              [x1, y2, x2, y1].some((v) => Math.abs(v) > 1524) ||
+              Math.min(x2 - x1, y2 - y1) < 183 ||
+              Math.max(x2 - x1, y2 - y1) > 1524 ||
+              Math.hypot((x1 + x2) / 2, (y1 + y2) / 2) > 762
+            )
+              return 'The table footprint is outside the supported MXA coverage limits.'
+          }
+        }
+        return ''
+      }
+      function drawMatrix() {
+        const t = $('routes')
+        t.replaceChildren()
+        const head = t.createTHead().insertRow()
+        function th(row, text) {
+          const el = document.createElement('th')
+          el.textContent = text
+          row.append(el)
+          return el
+        }
+        th(head, 'Source')
+        h.outputs.forEach((o, i) => (th(head, 'Z' + (i + 1)).title = o.name))
+        const body = t.createTBody()
+        h.sources.forEach((s, i) => {
+          if (s.profile === OFF) return
+          const row = body.insertRow()
+          th(row, 'M' + (i + 1)).title = micLabel(i)
+          rules(i).forEach((r, z) => {
+            const c = row.insertCell()
+            const issue =
+              s.profile !== 'Boundary' &&
+              (!h.ips[s.device - 1]?.trim() ||
+                (base.issues?.[i] &&
+                  JSON.stringify(s) === JSON.stringify(base.hardware.sources[i]) &&
+                  h.ips[s.device - 1] === base.hardware.ips[s.device - 1]))
+            if (issue && r === 'send' && base.issues?.[i] !== 'Check MXA area') r = 'inactive'
+            c.className = { send: 'send', blocked: 'block', inactive: 'silent' }[r]
+            c.textContent = { send: '✓', blocked: '×', inactive: '–' }[r]
+            c.dataset.route = r
+            c.title =
+              micLabel(i) +
+              ' → Z' +
+              (z + 1) +
+              ' · ' +
+              { send: 'Eligible send', blocked: 'Local pickup zone', inactive: 'Inactive' }[r]
+          })
+        })
+        if (!body.rows.length) {
+          const cell = body.insertRow().insertCell()
+          cell.colSpan = h.outputs.length + 1
+          cell.textContent = 'Add a microphone to preview routing.'
+        }
+      }
+      function drawFloor() {
+        const g = geometry(),
+          x = (v) => g.left + v * g.scale,
+          y = (v) => g.bottom - v * g.scale,
+          W = p.width * g.scale,
+          H = p.depth * g.scale
+        const tick =
+          Math.max(p.width, p.depth) > 45
+            ? 10
+            : Math.max(p.width, p.depth) > 22
+              ? 5
+              : Math.max(p.width, p.depth) > 14
+                ? 2
+                : 1
+        const parts = []
+        function line(x1, y1, x2, y2, color, width = 1) {
+          return (
+            '<path d="M' +
+            x1 +
+            ' ' +
+            y1 +
+            'L' +
+            x2 +
+            ' ' +
+            y2 +
+            '" stroke="' +
+            color +
+            '" stroke-width="' +
+            width +
+            '"/>'
+          )
+        }
+        function txt(a, b, s, color = '#b6c7c9', anchor = 'middle', size = 12) {
+          return (
+            '<text x="' +
+            a +
+            '" y="' +
+            b +
+            '" text-anchor="' +
+            anchor +
+            '" font-size="' +
+            size +
+            '" fill="' +
+            color +
+            '">' +
+            escapeHTML(s) +
+            '</text>'
+          )
+        }
+        function rect(a, b, w, h, fill, stroke, rx = 0) {
+          return (
+            '<rect x="' +
+            a +
+            '" y="' +
+            b +
+            '" width="' +
+            w +
+            '" height="' +
+            h +
+            '" rx="' +
+            rx +
+            '" fill="' +
+            fill +
+            '" stroke="' +
+            stroke +
+            '"/>'
+          )
+        }
+        function circle(a, b, r, fill, stroke = 'none') {
+          return '<circle cx="' + a + '" cy="' + b + '" r="' + r + '" fill="' + fill + '" stroke="' + stroke + '"/>'
+        }
+        function group(k, i, name) {
+          return (
+            '<g data-kind="' +
+            k +
+            '" data-i="' +
+            i +
+            '" role="button" aria-label="' +
+            escapeHTML(name) +
+            '"><title>' +
+            escapeHTML(name) +
+            '</title>'
+          )
+        }
+        parts.push(rect(x(0), y(p.depth), W, H, '#122029', '#82999d'))
+        for (let j = 0; j <= p.width + 0.001; j += tick / 2) {
+          parts.push(line(x(j), y(0), x(j), y(p.depth), '#2a3c44', j % tick === 0 ? 1 : 0.5))
+          if (j % tick === 0) parts.push(txt(x(j), y(p.depth) - 9, fmt(j) + ' m'))
+        }
+        for (let j = 0; j <= p.depth + 0.001; j += tick / 2) {
+          parts.push(line(x(0), y(j), x(p.width), y(j), '#2a3c44', j % tick === 0 ? 1 : 0.5))
+          if (j % tick === 0) parts.push(txt(x(0) - 7, y(j) + 4, fmt(j) + ' m', '#b6c7c9', 'end'))
+        }
+        const d = p.desk,
+          a = (d.w * g.scale) / 2,
+          b = (d.h * g.scale) / 2
+        parts.push(
+          group('table', 0, 'Table'),
+          '<g transform="translate(' + x(d.x) + ' ' + y(d.y) + ') rotate(' + -d.angle + ')">'
+        )
+        const chair = (cx, cy, w, h) => rect(cx - w / 2, cy - h / 2, w, h, '#27353a', '#8b9898', Math.min(w, h) / 3)
+        for (const sign of [-1, 1]) {
+          for (const f of [-0.65, 0, 0.65])
+            parts.push(chair(a * f, sign * (b + 5), Math.min(35, a * 0.44), Math.min(20, b * 0.5)))
+          parts.push(chair(sign * (a + 4), 0, Math.min(18, a * 0.3), Math.min(32, b * 0.8)))
+        }
+        parts.push(
+          rect(
+            -a,
+            -b,
+            2 * a,
+            2 * b,
+            '#51483e',
+            selected.kind === 'table' ? '#77e8c9' : '#b6a38c',
+            Math.min(15, a / 3, b / 3)
+          ),
+          '</g>',
+          txt(x(d.x), y(d.y) + 4, 'Table', '#f5ede1', 'middle', 14),
+          '</g>'
+        )
+        const selectedMic = selected.kind === 'mic' ? p.mics[selected.i] : null
+        if (selectedMic) {
+          const m = selectedMic,
+            s = h.sources[selected.i]
+          let shape
+          if (m.follow && s.profile === AUTO) {
+            const [x0, y0, x1, y1] = tableBounds(),
+              r = m.radius * g.scale
+            shape =
+              '<rect x="' +
+              (x(x0) - r) +
+              '" y="' +
+              (y(y1) - r) +
+              '" width="' +
+              ((x1 - x0) * g.scale + 2 * r) +
+              '" height="' +
+              ((y1 - y0) * g.scale + 2 * r) +
+              '" rx="' +
+              r +
+              '"'
+          } else shape = '<circle cx="' + x(m.x) + '" cy="' + y(m.y) + '" r="' + g.scale * m.radius + '"'
+          parts.push(
+            '<defs><clipPath id="roomClip">' + rect(x(0), y(p.depth), W, H, 'white', 'none') + '</clipPath></defs>',
+            shape +
+              ' fill="none" stroke="#5cd9b9" stroke-dasharray="5 5" opacity=".88" pointer-events="none" clip-path="url(#roomClip)"/>'
+          )
+        }
+        for (const [i, s] of p.speakers.entries()) {
+          const X = x(s.x),
+            Y = y(s.y),
+            sel = selected.kind === 'speaker' && selected.i === i
+          parts.push(
+            group('speaker', i, 'Speaker ' + (i + 1) + ' · Z' + s.zone),
+            circle(X, Y, 18, 'transparent'),
+            rect(X - 11, Y - 11, 22, 22, sel ? '#6a502f' : '#252c2c', '#ffc77b', 3),
+            '<path d="M' +
+              (X - 6) +
+              ' ' +
+              (Y - 2) +
+              'h3l5-4v12l-5-4h-3z" fill="none" stroke="#ffc77b" stroke-width="1.6"/>',
+            txt(X, Y + (Y + 28 > y(0) ? -17 : 26), 'Z' + s.zone, '#ffd095', 'middle', 13),
+            '</g>'
+          )
+        }
+        h.sources.forEach((s, i) => {
+          if (s.profile === OFF) return
+          const m = p.mics[i],
+            X = x(m.x),
+            Y = y(m.y),
+            sel = selected.kind === 'mic' && selected.i === i
+          parts.push(group('mic', i, micLabel(i)), circle(X, Y, 18, 'transparent'))
+          if (sel) parts.push(circle(X, Y, 13, 'none', '#ecfff7'))
+          if (s.profile === 'Boundary') parts.push(circle(X, Y, 8, '#65dcb8', '#143d34'))
+          else
+            parts.push('<path d="M' + X + ' ' + (Y - 10) + 'l10 10-10 10-10-10z" fill="#65dcb8" stroke="#143d34"/>')
+          const right = X > x(p.width) - 62
+          parts.push(
+            txt(
+              X + (right ? -15 : 15),
+              Y + 4,
+              s.profile === AUTO ? 'MXA ' + s.device : 'M' + (i + 1),
+              '#f0f6f3',
+              right ? 'end' : 'start',
+              13
+            ),
+            '</g>'
+          )
+        })
+        floor.innerHTML = parts.join('')
+      }
+
+      function drawInspector() {
+        const picker = $('pick')
+        picker.replaceChildren(option('room:0', 'Room dimensions'), option('table:0', 'Table'))
+        h.sources.forEach((s, i) => {
+          if (s.profile !== OFF) picker.append(option('mic:' + i, micLabel(i)))
+        })
+        p.speakers.forEach((s, i) => picker.append(option('speaker:' + i, 'Speaker ' + (i + 1) + ' · Z' + s.zone)))
+        picker.value = selected.kind + ':' + selected.i
+        const panel = $('fields')
+        panel.replaceChildren()
+        const obj = current(),
+          i = selected.i
+        function label(text, input, container = panel) {
+          const el = document.createElement('label')
+          el.className = 'field'
+          el.append(document.createTextNode(text), input)
+          container.append(el)
+          return input
+        }
+        function input(text, value, fn, { min, max, step, container = panel, type = 'number', key } = {}) {
+          const el = document.createElement('input')
+          el.type = type
+          if (type === 'number') {
+            el.step = step || '.01'
+            el.min = min ?? 0
+            el.max = max ?? 100
+          } else el.maxLength = 256
+          el.value = typeof value === 'number' ? fmt(value) : value
+          if (key) el.dataset.coord = key
+          el.onchange = () => {
+            try {
+              if (!el.checkValidity() || (type === 'number' && (!el.value || !Number.isFinite(el.valueAsNumber))))
+                throw Error('Enter a value within the field limits.')
+              fn(type === 'number' ? el.valueAsNumber : el.value)
+              changed(true)
+            } catch (e) {
+              drawInspector()
+              status(e.message, true)
+            }
+          }
+          return label(text, el, container)
+        }
+        function select(text, value, opts, fn) {
+          const el = document.createElement('select')
+          for (const [v, s] of opts) el.append(option(v, s))
+          el.value = value
+          el.onchange = () => {
+            try {
+              fn(el.value)
+              changed(true)
+            } catch (e) {
+              drawInspector()
+              status(e.message, true)
+            }
+          }
+          return label(text, el)
+        }
+        function check(text, val, fn, container = panel) {
+          const el = document.createElement('input')
+          el.type = 'checkbox'
+          el.checked = val
+          const l = document.createElement('label')
+          l.className = 'check'
+          l.append(el, document.createTextNode(text))
+          container.append(l)
+          el.onchange = () => {
+            fn(el.checked)
+            changed(true)
+          }
+          return el
+        }
+        function smallButton(text, fn) {
+          const el = document.createElement('button')
+          el.textContent = text
+          el.className = 'textbtn'
+          el.onclick = fn
+          panel.append(el)
+        }
+        function pair() {
+          const div = document.createElement('div')
+          div.className = 'pair'
+          panel.append(div)
+          return div
+        }
+        function roomSize(w, d) {
+          const sx = w / p.width,
+            sy = d / p.depth
+          p.width = w
+          p.depth = d
+          for (const o of [p.desk, ...p.speakers, ...p.mics]) {
+            o.x *= sx
+            o.y *= sy
+          }
+          const straight = p.desk.angle % 180 === 0
+          p.desk.w = clamp(p.desk.w * (straight ? sx : sy), 0.4, straight ? w : d)
+          p.desk.h = clamp(p.desk.h * (straight ? sy : sx), 0.4, straight ? d : w)
+          fitTable(p.desk.x, p.desk.y)
+        }
+        if (selected.kind === 'room') {
+          input('Width (m)', p.width, (w) => roomSize(w, p.depth), { min: 2, max: 100 })
+          input('Depth (m)', p.depth, (d) => roomSize(p.width, d), { min: 2, max: 100 })
+          return
+        }
+        if (selected.kind === 'mic') {
+          const s = h.sources[i]
+          input('Name', s.name, (v) => (s.name = v), { type: 'text' })
+          select(
+            'Signal',
+            s.profile,
+            profiles.map((v) => [v, v]),
+            (v) => {
+              s.profile = v
+              if (v !== 'Boundary') obj.attached = false
+              if (v === OFF) selected = { kind: 'table', i: 0 }
+            }
+          )
+        }
+        if (selected.kind === 'speaker') {
+          select(
+            'Output zone',
+            obj.zone,
+            h.outputs.map((z, j) => [j + 1, 'Z' + (j + 1) + (z.name ? ' · ' + z.name : '')]),
+            (v) => (obj.zone = Number(v))
+          )
+          const z = h.outputs[obj.zone - 1]
+          input('Zone name', z.name, (v) => (z.name = v), { type: 'text' })
+          check('Receive Automix', z.automix, (v) => (z.automix = v))
+        }
+        const xy = pair()
+        input('X (m)', obj.x, (v) => move(selected.kind, i, v, obj.y), { max: p.width, container: xy, key: 'x' })
+        input('Y (m)', obj.y, (v) => move(selected.kind, i, obj.x, v), { max: p.depth, container: xy, key: 'y' })
+        const rotations = [0, 90, 180, 270].map((a) => [a, a + '°'])
+        if (selected.kind === 'table') {
+          const wh = pair()
+          input('Width', obj.w, (v) => sizeTable(v, obj.h), { min: 0.4, max: 100, container: wh })
+          input('Depth', obj.h, (v) => sizeTable(obj.w, v), { min: 0.4, max: 100, container: wh })
+          select('Rotation', obj.angle, rotations, (v) => rotateTable(Number(v)))
+          return
+        }
+        if (selected.kind === 'speaker') {
+          if (p.speakers.length > 1)
+            smallButton('Remove speaker', () => {
+              p.speakers.splice(i, 1)
+              selected = { kind: 'table', i: 0 }
+              changed(true)
+            })
+          return
+        }
+        const s = h.sources[i]
+        input('Exclusion radius (m)', obj.radius, (v) => (obj.radius = v), { max: 30 })
+        if (s.profile === 'Boundary') {
+          check('Attach to table', obj.attached, (v) => {
+            obj.attached = v
+            if (v) move('mic', i, obj.x, obj.y)
+          })
+        } else {
+          select(
+            'Physical array',
+            s.device,
+            h.ips.map((_, j) => [j + 1, 'MXA ' + (j + 1)]),
+            (v) => (s.device = Number(v))
+          )
+          const ip = input(
+            'Control IP · MXA ' + s.device,
+            h.ips[s.device - 1],
+            (v) => (h.ips[s.device - 1] = v.trim()),
+            { type: 'text' }
+          )
+          ip.placeholder = 'Enter control IP'
+          ip.required = true
+          if (s.profile === AUTO) {
+            check('Use table footprint', obj.follow, (v) => (obj.follow = v))
+            if (obj.follow) {
+              input('MXA area (1–8)', obj.area || 1, (v) => (obj.area = v), { min: 1, max: 8, step: 1 })
+              select('Array rotation', obj.angle, rotations, (v) => (obj.angle = Number(v)))
+              const note = document.createElement('p')
+              note.className = 'sub'
+              note.textContent =
+                'On the MXA925 tab, read this dynamic area, then use the table bounds and apply the rectangle.'
+              panel.append(note)
+            }
+          }
+        }
+        const det = document.createElement('details'),
+          sum = document.createElement('summary'),
+          boxes = document.createElement('div')
+        sum.textContent = 'Additional pickup zones'
+        boxes.className = 'checks'
+        det.append(sum, boxes)
+        panel.append(det)
+        h.outputs.forEach((_, z) => check('Z' + (z + 1), obj.extra[z], (v) => (obj.extra[z] = v), boxes))
+      }
+      function render() {
+        $('dims').textContent = 'Room dimensions · ' + fmt(p.width) + ' × ' + fmt(p.depth) + ' m'
+        $('addMic').disabled = busy || !h.sources.some((s) => s.profile === OFF)
+        $('addSp').disabled = busy || p.speakers.length >= 64
+        $('apply').disabled = busy
+        $('save').disabled = busy
+        $('recall').disabled = busy || !base.presets[Number($('presets').value) - 1]
+        drawFloor()
+        drawInspector()
+        drawMatrix()
+      }
+      function changed(full = false) {
+        if (full) render()
+        else {
+          drawFloor()
+          drawMatrix()
+          const obj = current()
+          if (obj)
+            document.querySelectorAll('[data-coord]').forEach((el) => (el.value = fmt(obj[el.dataset.coord])))
+        }
+        status('Draft updated · Apply layout or save it as a preset.')
+      }
+      function attached(i) {
+        return h.sources[i].profile === 'Boundary' && p.mics[i].attached
+      }
+      function fitTable(nx, ny) {
+        const d = p.desk,
+          [a, b] = half(d),
+          cx = clamp(nx, a, p.width - a),
+          cy = clamp(ny, b, p.depth - b),
+          dx = cx - d.x,
+          dy = cy - d.y
+        for (let i = 0; i < p.mics.length; i++)
+          if (attached(i)) {
+            const m = p.mics[i]
+            m.x = clamp(m.x + dx, cx - a, cx + a)
+            m.y = clamp(m.y + dy, cy - b, cy + b)
+          }
+        d.x = cx
+        d.y = cy
+      }
+      function sizeTable(w, depth) {
+        const d = p.desk,
+          straight = d.angle % 180 === 0
+        if (w > (straight ? p.width : p.depth) || depth > (straight ? p.depth : p.width))
+          throw Error('The table must fit inside the room.')
+        d.w = w
+        d.h = depth
+        fitTable(d.x, d.y)
+      }
+      function rotateTable(angle) {
+        const d = p.desk,
+          t = { ...d, angle },
+          [a, b] = half(t)
+        if (a * 2 > p.width || b * 2 > p.depth) throw Error('The rotated table must fit inside the room.')
+        const turns = ((angle - d.angle + 360) % 360) / 90
+        for (let i = 0; i < p.mics.length; i++)
+          if (attached(i)) {
+            const m = p.mics[i]
+            let dx = m.x - d.x,
+              dy = m.y - d.y
+            for (let q = 0; q < turns; q++) {
+              const prev = dx
+              dx = -dy
+              dy = prev
+            }
+            m.x = d.x + dx
+            m.y = d.y + dy
+          }
+        d.angle = angle
+        fitTable(d.x, d.y)
+      }
+      function move(kind, i, nx, ny) {
+        if (kind === 'table') {
+          fitTable(nx, ny)
+          return
+        }
+        const o = kind === 'mic' ? p.mics[i] : p.speakers[i]
+        let bounds = [0, 0, p.width, p.depth]
+        if (kind === 'mic' && attached(i)) bounds = tableBounds()
+        o.x = clamp(nx, bounds[0], bounds[2])
+        o.y = clamp(ny, bounds[1], bounds[3])
+      }
+      function point(e) {
+        const svg = floor.createSVGPoint()
+        svg.x = e.clientX
+        svg.y = e.clientY
+        const at = svg.matrixTransform(floor.getScreenCTM().inverse()),
+          g = geometry()
+        return { x: (at.x - g.left) / g.scale, y: (g.bottom - at.y) / g.scale }
+      }
+      floor.addEventListener('pointerdown', (e) => {
+        if (!base || busy || drag || e.button !== 0) return
+        const node = e.target.closest('[data-kind]')
+        if (!node) return
+        const kind = node.dataset.kind,
+          i = Number(node.dataset.i)
+        choose(kind, i)
+        const obj = current(),
+          at = point(e)
+        drag = { id: e.pointerId, kind, i, dx: obj.x - at.x, dy: obj.y - at.y }
+        floor.focus({ preventScroll: true })
+        floor.setPointerCapture(e.pointerId)
+        floor.classList.add('dragging')
+        e.preventDefault()
+      })
+      floor.addEventListener('pointermove', (e) => {
+        if (!drag || e.pointerId !== drag.id) return
+        const at = point(e)
+        move(drag.kind, drag.i, at.x + drag.dx, at.y + drag.dy)
+        if (!frame)
+          frame = requestAnimationFrame(() => {
+            frame = null
+            changed()
+          })
+      })
+      function end(e) {
+        if (!drag || drag.id !== e.pointerId) return
+        drag = null
+        floor.classList.remove('dragging')
+        if (floor.hasPointerCapture(e.pointerId)) floor.releasePointerCapture(e.pointerId)
+      }
+      floor.addEventListener('pointerup', end)
+      floor.addEventListener('pointercancel', end)
+      floor.addEventListener('lostpointercapture', end)
+      floor.addEventListener('keydown', (e) => {
+        if (!base || busy || !current()) return
+        const deltas = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowDown: [0, -1], ArrowUp: [0, 1] }
+        if (!deltas[e.key]) return
+        e.preventDefault()
+        const o = current(),
+          d = deltas[e.key],
+          v = e.shiftKey ? 0.5 : 0.1
+        move(selected.kind, selected.i, o.x + v * d[0], o.y + v * d[1])
+        changed()
+      })
+      $('pick').onchange = (e) => {
+        const [kind, i] = e.target.value.split(':')
+        choose(kind, Number(i))
+      }
+      $('dims').onclick = () => choose('room')
+      $('addMic').onclick = () => {
+        const i = h.sources.findIndex((s) => s.profile === OFF)
+        if (i < 0) return
+        h.sources[i].profile = 'Boundary'
+        p.mics[i].x = p.desk.x
+        p.mics[i].y = p.desk.y
+        p.mics[i].attached = true
+        selected = { kind: 'mic', i }
+        changed(true)
+      }
+      $('addSp').onclick = () => {
+        if (p.speakers.length >= 64) return
+        let zone = h.outputs.findIndex((_, z) => !p.speakers.some((s) => s.zone === z + 1)) + 1
+        p.speakers.push({ zone: zone || 1, x: p.width * 0.5, y: p.depth * 0.8 })
+        selected = { kind: 'speaker', i: p.speakers.length - 1 }
+        changed(true)
+      }
+      $('presets').onchange = () => {
+        $('recall').disabled = busy || !base.presets[Number($('presets').value) - 1]
+      }
+      function saveInfo() {
+        const n = Number($('saveSlot').value),
+          name = base.presets[n - 1]
+        $('saveName').value = name || ''
+        $('saveNote').textContent = name ? 'Saving replaces “' + name + '” in this slot.' : 'This slot is empty.'
+      }
+      $('save').onclick = () => {
+        const el = $('saveSlot')
+        el.replaceChildren(...base.presets.map((s, i) => option(i + 1, i + 1 + ' · ' + (s || 'Empty slot'))))
+        el.value = $('presets').value
+        saveInfo()
+        $('dialog').showModal()
+        $('saveName').focus()
+        $('saveName').select()
+      }
+      $('cancel').onclick = () => $('dialog').close()
+      $('saveSlot').onchange = saveInfo
+      $('presetForm').onsubmit = (e) => {
+        e.preventDefault()
+        const name = $('saveName').value.trim()
+        if (!name || new TextEncoder().encode(name).length > 64) {
+          $('saveNote').textContent = 'Enter a name between 1 and 64 bytes.'
+          return
+        }
+        $('dialog').close()
+        run('save', Number($('saveSlot').value), name)
+      }
+      $('recall').onclick = () => run('recall', Number($('presets').value))
+      $('apply').onclick = () => run('apply')
+      async function run(action, slot, name) {
+        if (busy || !base) return
+        if (action !== 'recall') {
+          const err = hardwareError()
+          if (err) {
+            status(err, true)
+            return
+          }
+        }
+        const req = { action, slot, name, revision: base.revision }
+        if (action !== 'recall') {
+          req.layout = p
+          req.hardware = h
+        }
+        busy = true
+        document.querySelector('main').inert = true
+        $('save').disabled = true
+        $('recall').disabled = true
+        try {
+          let result,
+            persistent = true
+          if (live) result = await request('/edit', req)
+          else {
+            const stored = readOffline()
+            if (stored.revision !== base.revision)
+              throw Error('A different preview changed the room. Reload before applying this draft.')
+            if (action === 'recall') {
+              const saved = offline.slots[slot - 1]
+              if (!saved) throw Error('This preset slot is empty.')
+              offline.layout = copy(saved.layout)
+            } else {
+              offline.layout = copy(p)
+              offline.hardware = copy(h)
+              if (action === 'save') offline.slots[slot - 1] = { name, layout: copy(p) }
+            }
+            if (slot) offline.slot = slot
+            offline.revision++
+            try {
+              localStorage.setItem(storageKey, JSON.stringify(offline))
+              storageUsable = true
+            } catch (e) {
+              persistent = storageUsable = false
+            }
+            result = offlineState()
+          }
+          loadState(result)
+          const summary =
+            action === 'recall'
+              ? 'Recalled ' + base.presets[slot - 1]
+              : action === 'save'
+                ? 'Saved ' + name
+                : 'Layout applied'
+          status(
+            summary +
+              ' · ' +
+              (live
+                ? base.issues?.includes('Check MXA area')
+                  ? 'Voice lift is muted. Verify the table area on the MXA925 tab.'
+                  : 'Voice lift is muted.'
+                : persistent
+                  ? 'Saved in this browser.'
+                  : 'Saved for this session only.')
+          )
+        } catch (e) {
+          status(e.message, true)
+        } finally {
+          busy = false
+          document.querySelector('main').inert = false
+          render()
+        }
+      }
+      async function start() {
+        document.querySelector('main').inert = true
+        document.querySelector('.tools').inert = true
+        if (live) {
+          $('mode').textContent = 'Q-SYS room editor'
+          $('mode').classList.add('live')
+        }
+        try {
+          if (live) {
+            if (!token) throw Error('Open the complete editor address shown in the Room planner tab.')
+            loadState(await request('/state'))
+          } else {
+            offline = readOffline()
+            loadState(offlineState())
+          }
+          document.querySelector('main').inert = false
+          document.querySelector('.tools').inert = false
+          status(
+            live
+              ? 'Connected to the plugin · Position equipment and apply the layout.'
+              : 'Simulated room · Drag the table or recall a preset to compare layouts.'
+          )
+        } catch (e) {
+          document.querySelector('main').inert = true
+          document.querySelector('.tools').inert = true
+          status(e.message, true)
+        }
+      }
+      start()
+    </script>
+  </body>
+</html>
